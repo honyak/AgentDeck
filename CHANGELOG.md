@@ -2,6 +2,12 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.9.0
+
+- The Environment tab shows the tokens a chat carried before your first message.
+- Compaction notes say why, and a large idle chat warns when it is likely to auto-compact.
+- Activity and the Deck chat show the same conversation, with tool runs folded into one line.
+
 ## 0.8.1
 
 - Toggling Privacy Mode no longer leaves the chat scrolled partway up.

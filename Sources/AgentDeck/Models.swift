@@ -114,6 +114,30 @@ enum TranscriptText {
         return (.user, text)
     }
 
+    /// Claude Code compacts a large chat that has sat idle for this long, just before its
+    /// cached context would expire. Observed in transcripts (2.1.311–2.1.332), not documented.
+    static let idleCompactAfter: TimeInterval = 55 * 60
+    /// The smallest chat seen compacting for idleness was just over this size.
+    static let idleCompactMinimumTokens = 200_000
+
+    /// "Compacted after 55m idle · 384k → 20k"
+    static func compaction(trigger: String?, before: Int?, after: Int?, idle: TimeInterval?) -> String {
+        var why = "Conversation compacted"
+        if trigger == "manual" {
+            why = "Compacted by you"
+        } else if trigger == "auto", let idle {
+            // Only the 55-minute mark means idleness. A longer gap is a chat picked up again
+            // later, and with no reply in view the reason is not known.
+            if abs(idle - idleCompactAfter) <= 180 {
+                why = "Compacted after \(Int((idle / 60).rounded()))m idle"
+            } else if idle < idleCompactAfter {
+                why = "Compacted, context was full"
+            }
+        }
+        guard let before, before > 0 else { return why }
+        return "\(why) · \(Format.tokens(before)) → \(after.map { Format.tokens($0) } ?? "?")"
+    }
+
     private static func inner(_ tag: String, in text: String) -> String? {
         guard let open = text.range(of: "<\(tag)>"),
               let close = text.range(of: "</\(tag)>", range: open.upperBound..<text.endIndex) else { return nil }
@@ -183,6 +207,8 @@ struct TranscriptInfo: Equatable {
     var contextWindowTokens: Int?
     var lastPrompt: String?
     var gitBranch: String?
+    /// When the agent last wrote anything, from the transcript.
+    var lastReplyAt: Date?
     var feed: [FeedItem] = []
 
     /// The most recent thing the agent did, for the one-line summary in the list.
@@ -238,6 +264,21 @@ struct AgentSession: Identifiable, Equatable {
     var cwdLabel: String?
     var shortCwd: String { cwdLabel ?? Format.abbreviatePath(cwd) }
     var runningSubagents: Int { subagents.filter { !$0.finished }.count }
+
+    /// The part of the idle-compaction test that does not depend on the clock, so a view can
+    /// decide to keep watching the time.
+    var mayIdleCompact: Bool {
+        provider == .claude && state == .idle && info.lastReplyAt != nil
+            && (info.contextTokens ?? 0) >= TranscriptText.idleCompactMinimumTokens
+    }
+
+    /// Minutes until an idle chat of this size has usually been compacted for sitting unused.
+    /// Nil when that is not near: a reply resets the clock.
+    func idleCompactMinutes(now: Date = Date()) -> Int? {
+        guard mayIdleCompact, let last = info.lastReplyAt else { return nil }
+        let left = TranscriptText.idleCompactAfter - now.timeIntervalSince(last)
+        return left > 0 && left <= 25 * 60 ? max(1, Int((left / 60).rounded(.up))) : nil
+    }
 }
 
 enum Format {

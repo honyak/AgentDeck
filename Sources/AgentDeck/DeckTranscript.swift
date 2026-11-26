@@ -14,7 +14,7 @@ struct DeckTranscript: View {
     let pal: DeckPalette
 
     var body: some View {
-        let entries = ChatEntry.entries(Array(session.info.feed.suffix(60)))
+        let entries = ChatEntry.entries(session.info.feed)
         let newestReply = session.info.feed.last { $0.kind == .assistant }?.id
         LazyVStack(alignment: .leading, spacing: 11) {
             if entries.isEmpty {
@@ -23,7 +23,7 @@ struct DeckTranscript: View {
             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 switch entry {
                 case .steps(let steps):
-                    DeckSteps(steps: steps, pal: pal,
+                    ToolSteps(steps: steps, style: .deck(pal),
                               live: index == entries.count - 1 && session.state == .working)
                 case .message(let item):
                     message(item, opensTurn: index == 0 || !entries[index - 1].isAgent, newest: item.id == newestReply)
@@ -69,7 +69,7 @@ struct DeckTranscript: View {
     }
 }
 
-private extension ChatEntry {
+extension ChatEntry {
     var isAgent: Bool {
         switch self {
         case .steps: return true
@@ -96,10 +96,26 @@ private struct DeckOrder: View {
     }
 }
 
+/// How a run of tool calls is drawn: The Deck's paper, or the app's own look.
+struct StepsStyle {
+    var font: Font
+    var ink: Color          // failures
+    var dim: Color          // everything else
+    var bar: Color
+    var capitals: Bool
+
+    static func deck(_ pal: DeckPalette) -> StepsStyle {
+        StepsStyle(font: DeckFont.label, ink: pal[0], dim: pal[1], bar: pal[2], capitals: true)
+    }
+    static let plain = StepsStyle(font: .callout.monospaced(), ink: Palette.red, dim: .secondary,
+                                  bar: Color.secondary.opacity(0.35), capitals: false)
+}
+
 /// A run of tool calls. Finished runs fold to a tally; the run in progress shows its last few.
-struct DeckSteps: View {
+/// Both conversation views use this, so the same chat reads the same in each.
+struct ToolSteps: View {
     let steps: [FeedItem]
-    let pal: DeckPalette
+    let style: StepsStyle
     var live = false
     @State private var open = false
 
@@ -110,10 +126,12 @@ struct DeckSteps: View {
             if steps.count > 1 {
                 Button { open.toggle() } label: {
                     (Text(open ? "▾ " : "▸ ")
-                     + Text("\(steps.count) STEPS").fontWeight(.heavy)
-                     + Text("  \(ChatEntry.tally(steps))")
-                     + Text(failed > 0 ? "  ✗ \(failed) FAILED" : "").fontWeight(.heavy))
-                        .font(DeckFont.label).lineLimit(1)
+                     + Text(style.capitals ? "\(steps.count) STEPS" : "\(steps.count) steps").fontWeight(.heavy)
+                     // Before the tally, so a narrow column cuts the tally short and not this.
+                     + Text(failed > 0 ? (style.capitals ? "  ✗ \(failed) FAILED" : "  ✗ \(failed) failed") : "")
+                        .fontWeight(.heavy).foregroundColor(style.ink)
+                     + Text("  \(ChatEntry.tally(steps))"))
+                        .font(style.font).lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -124,14 +142,14 @@ struct DeckSteps: View {
                 (Text(step.failed ? "✗ " : "· ").fontWeight(.heavy)
                  + Text(step.title).fontWeight(.heavy)
                  + Text(step.text.isEmpty ? "" : "  \(step.text)"))
-                    .font(DeckFont.label).lineLimit(open ? 3 : 1).truncationMode(.middle)
-                    .foregroundStyle(step.failed ? pal[0] : pal[1])
+                    .font(style.font).lineLimit(open ? 3 : 1).truncationMode(.middle)
+                    .foregroundStyle(step.failed ? style.ink : style.dim)
                     .padding(.leading, steps.count > 1 ? 12 : 0)
                     .textSelection(.enabled)
             }
         }
-        .foregroundStyle(pal[1])
+        .foregroundStyle(style.dim)
         .padding(.leading, 8)
-        .overlay(alignment: .leading) { Rectangle().fill(pal[2]).frame(width: 3) }
+        .overlay(alignment: .leading) { Rectangle().fill(style.bar).frame(width: 3) }
     }
 }

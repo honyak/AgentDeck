@@ -29,6 +29,7 @@ enum Main {
                   tools \(s.usage.tools.prefix(4).map { "\($0.name) \($0.count)" }.joined(separator: ", "))
                   subagents \(s.runningSubagents) running / \(s.subagents.count) listed · feed \(s.info.feed.count) items
                   now: \(String((s.info.currentActivity ?? "—").prefix(110)))
+                  before first message: \(s.transcriptPath.flatMap { SetupCostReader.read(path: $0) }.map { c in "\(Format.tokens(c.tokens)) = " + c.parts.map { "\($0.name) \(Format.tokens($0.tokens))" }.joined(separator: ", ") + " | heaviest: " + c.heaviest.map { "\($0.name) \(Format.tokens($0.tokens))" }.joined(separator: ", ") } ?? "not available")
                   open question: \(s.info.question.map { "\($0.items.count) part(s), \($0.items.first?.options.count ?? 0) options, answerable here: \($0.answerableHere)" } ?? "none")
 
                 """)
@@ -95,9 +96,18 @@ enum Main {
             let dims = (value("--size") ?? "440x900").split(separator: "x").compactMap { Double($0) }
             let pal = DeckPalette.named(value("--palette") ?? "classic")
             MainActor.assumeIsolated {
-                let view = DeckTranscript(session: DeckDemo.sessions[args.contains("--idle") ? 1 : 0], pal: pal)
-                    .modifier(DeckFrame(pal: pal))
-                    .frame(width: dims.first ?? 440, height: dims.last ?? 900)
+                let session = DeckDemo.sessions[args.contains("--idle") ? 1 : 0]
+                // `--plain` draws the same conversation as the Activity tab does.
+                let view = Group {
+                    if args.contains("--plain") {
+                        VStack(alignment: .leading, spacing: 10) { ActivityTranscript(session: session) }
+                            .padding(16).frame(maxHeight: .infinity, alignment: .top)
+                            .background(Color(nsColor: .windowBackgroundColor))
+                    } else {
+                        DeckTranscript(session: session, pal: pal).modifier(DeckFrame(pal: pal))
+                    }
+                }
+                .frame(width: dims.first ?? 440, height: dims.last ?? 900)
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 2
                 if let image = renderer.nsImage, let tiff = image.tiffRepresentation,

@@ -741,6 +741,27 @@ struct DeckPainter {
         p.px(lx + 4, ly + 4, 3, 2, 0)                                // the seal
     }
 
+    /// An hourglass on the desk: this idle chat is large enough that Claude Code is likely to
+    /// compact it soon. The sand runs out as that nears. `left` is 1 with the time still to run, 0 at the end.
+    private func hourglass(_ x: Int, _ y: Int, left: Double) {
+        px(x, y, 7, 1, 0); px(x, y + 8, 7, 1, 0)                       // caps
+        // The glass: two bulbs that narrow to a neck.
+        px(x, y + 1, 7, 2, 0); px(x + 1, y + 1, 5, 2, 3)
+        px(x + 1, y + 3, 5, 1, 0); px(x + 2, y + 3, 3, 1, 3)
+        px(x + 2, y + 4, 3, 1, 0); px(x + 3, y + 4, 1, 1, 3)
+        px(x + 1, y + 5, 5, 1, 0); px(x + 2, y + 5, 3, 1, 3)
+        px(x, y + 6, 7, 2, 0); px(x + 1, y + 6, 5, 2, 3)
+        // Sand: three measures, each one above or below the neck.
+        let above = left > 0.66 ? 3 : left > 0.33 ? 2 : left > 0.05 ? 1 : 0
+        if above >= 1 { px(x + 2, y + 3, 3, 1, 1) }
+        if above >= 2 { px(x + 1, y + 2, 5, 1, 1) }
+        if above >= 3 { px(x + 1, y + 1, 5, 1, 1) }
+        if above <= 2 { px(x + 1, y + 7, 5, 1, 1) }
+        if above <= 1 { px(x + 1, y + 6, 5, 1, 1) }
+        if above <= 0 { px(x + 2, y + 5, 3, 1, 1) }
+        if above > 0 { faded(pulse(1.2)).px(x + 3, y + 4, 1, 1, 1) }   // a grain in the neck
+    }
+
     private func desk(_ x: Int, _ y: Int, working: Bool, open: Bool) {
         px(x + 1, y + 14, 28, 1, 2)                                  // shadow on the boards
         outlined(x, y, 30, 9, fill: 3)
@@ -775,6 +796,7 @@ struct DeckPainter {
         case alert
         case done
         case writing
+        case failed
         case tool(String?)
     }
 
@@ -789,6 +811,8 @@ struct DeckPainter {
             px(x + 5, y + 2, 2, 4, ink); px(x + 5, y + 7, 2, 1, ink)
         case .done:
             for (dx, dy) in [(2, 5), (3, 6), (4, 7), (5, 6), (6, 5), (7, 4), (8, 3)] { px(x + dx, y + dy - 1, 1, 2, ink) }
+        case .failed:                                                           // a cross: the last step went wrong
+            for i in 0..<5 { px(x + 3 + i, y + 2 + i, 2, 1, ink); px(x + 7 - i, y + 2 + i, 2, 1, ink) }
         case .writing:                                                          // lines of a reply
             px(x + 2, y + 2, 8, 1, ink); px(x + 2, y + 4, 7, 1, ink)
             px(x + 2, y + 6, 2 + (frame / 2) % 6, 1, ink)
@@ -834,11 +858,13 @@ struct DeckPainter {
         for g in 0..<n {
             let angle = glide * 1.1 + Double(g) * 2 * .pi / Double(n) + Double(seed % 7)
             let (p, x, y) = at(Double(cell.x + cell.w / 2 - 2) + cos(angle) * Double(cell.w / 2 - 10),
-                               Double(cell.y + 18) + sin(angle) * 11 + swing(0.5, Double(g) / 6) * 0.8)
-            if (frame + g) % 4 < 2 {
-                p.px(x, y, 1, 1, 0); p.px(x + 4, y, 1, 1, 0); p.px(x + 1, y + 1, 3, 1, 0); p.px(x + 2, y + 2, 1, 1, 1)
-            } else {
-                p.px(x, y + 1, 5, 1, 0); p.px(x + 2, y + 2, 1, 1, 1)
+                               Double(cell.y + 21) + sin(angle) * 8 + swing(0.5, Double(g) / 6) * 0.8)
+            if (frame + g) % 4 < 2 {                                    // wings up
+                p.px(x, y, 2, 1, 0); p.px(x + 5, y, 2, 1, 0); p.px(x + 1, y + 1, 2, 1, 0); p.px(x + 4, y + 1, 2, 1, 0)
+                p.px(x + 3, y + 2, 1, 1, 0)
+            } else {                                                    // wings down
+                p.px(x + 1, y + 1, 5, 1, 0); p.px(x, y + 2, 2, 1, 0); p.px(x + 5, y + 2, 2, 1, 0)
+                p.px(x + 3, y + 2, 1, 1, 0)
             }
         }
     }
@@ -879,13 +905,16 @@ struct DeckPainter {
                 // What it is doing this moment: writing a reply, using a tool, or still thinking.
                 let last = session.info.feed.last { $0.kind != .note }
                 let (b, x, y) = at(headX + 1, headY - 14 + swing(0.3, own) * 0.5)
-                b.bubble(x, y, last?.kind == .assistant ? .writing : .tool(last?.kind == .tool ? last?.title : nil))
+                b.bubble(x, y, last?.kind == .assistant ? .writing : last?.failed == true ? .failed
+                         : .tool(last?.kind == .tool ? last?.title : nil))
             }
         case .needsYou:
             desk(deskX, deskY, working: false, open: true)
             headX = Double(deskX + 33)
             headY = Double(deskY - 6) - abs(swing(0.9, own)) * 2.4       // hopping for attention
             if !lifted {
+                let (g, gx, gy) = at(headX, Double(deskY + 10))
+                g.px(gx + 3, gy, 8, 1, 2)                               // shadow stays on the boards while they hop
                 let (p, x, y) = at(headX, headY)
                 p.crew(session, x: x, y: y, eyesClosed: false, waving: true)
                 let (b, bx, by) = at(headX + 1, headY - 14)
@@ -897,6 +926,9 @@ struct DeckPainter {
             let fresh = state == .idle && idleFor < 12                 // just finished a turn
             desk(deskX, deskY, working: false, open: false)
             if unread { letter(deskX + 1, deskY - 5) }
+            if let minutes = session.idleCompactMinutes(now: now) {
+                hourglass(deskX + 14, deskY - 9, left: Double(minutes) / 25)
+            }
             headX = Double(deskX + 33)
             var walking = false
             if !asleep, !fresh {
@@ -909,6 +941,8 @@ struct DeckPainter {
             }
             headY = Double(deskY - 6) - (fresh ? abs(swing(1, own)) * 2 : 0)
             if !lifted {
+                let (g, gx, gy) = at(headX, Double(deskY + 10))
+                g.px(gx + 3, gy, 8, 1, 2)
                 let (p, x, y) = at(headX, headY)
                 p.crew(session, x: x, y: y, eyesClosed: asleep || (frame + seed) % 40 < 2, waving: false, walking: walking)
                 if fresh { p.bubble(x + 1, y - 14, .done) }
@@ -923,40 +957,135 @@ struct DeckPainter {
             }
         }
         gulls(session.runningSubagents, cell, seed: seed)
+        if session.runningSubagents > 0 {                              // say what the gulls are, and how many
+            let n = session.runningSubagents
+            let words = ctx.resolve(Text("\(n) subagent\(n == 1 ? "" : "s")")
+                .font(.system(size: min(11.5, max(8.5, 3.8 * s)), weight: .semibold)).foregroundColor(pal[0].opacity(0.78)))
+            let mid = CGFloat(cell.x) * s + CGFloat(cell.w) * s / 2, y = CGFloat(cell.y + 3) * s
+            let tagSize = min(11.5, max(8.5, 3.8 * s))
+            let wide = DeckTextWidths.width("g\(tagSize)|\(n)") { words.measure(in: CGSize(width: 400, height: 40)).width }
+            let tag = CGRect(x: mid - wide / 2 - 6, y: y - 1, width: wide + 12, height: tagSize + 5)
+            ctx.fill(Path(roundedRect: tag, cornerRadius: tag.height / 2), with: .color(pal[3].opacity(0.94)))
+            ctx.stroke(Path(roundedRect: tag, cornerRadius: tag.height / 2), with: .color(pal[2]), lineWidth: 1)
+            ctx.draw(words, at: CGPoint(x: mid, y: tag.midY), anchor: .center)
+        }
 
         if (selected || hovered) && !lifted {
             let (p, x, y) = at(headX + 3, headY - 22 + pulse(0.9) * 1.2)
             p.px(x, y, 7, 1, 0); p.px(x + 1, y + 1, 5, 1, 0); p.px(x + 2, y + 2, 3, 1, 0); p.px(x + 3, y + 3, 1, 1, 0)
         }
 
-        // Labels are real text so names stay readable at any size.
-        let fontSize = min(13, max(9, 4.4 * s))
-        let small = Font.system(size: fontSize - 1.5, weight: .semibold, design: .monospaced)
-        let centre = CGFloat(cell.x) * s + CGFloat(cell.w) * s / 2
-        let top = CGFloat(deskY + 18) * s
-        let fits = max(6, Int(CGFloat(cell.w) * s / (fontSize * 0.64)) - 1)
-        // An emoji is drawn two columns wide, so it counts as two.
-        func clipped(_ text: String, _ limit: Int) -> String {
-            var used = 0, kept = ""
-            for ch in text {
-                used += ch.unicodeScalars.contains { $0.properties.isEmojiPresentation } ? 2 : 1
-                if used > limit - 1, kept.count < text.count - 1 { return kept + "…" }
-                kept.append(ch)
-            }
-            return kept
-        }
-        ctx.draw(Text(clipped(session.displayTitle, fits)).font(.system(size: fontSize, weight: .bold, design: .monospaced)).foregroundColor(pal[0]),
-                 at: CGPoint(x: centre, y: top), anchor: .top)
+        nameplate(session, cell, selected: selected, unread: unread, idleFor: idleFor)
+    }
+
+    /// The station's card: name, a coloured state pill, model, and a context bar. This is the
+    /// part meant to be read at a glance, so it uses plain type and colour rather than pixels.
+    private func nameplate(_ session: AgentSession, _ cell: DeckLayout.Cell, selected: Bool, unread: Bool, idleFor: TimeInterval) {
+        let state = session.state
+        let cellW = CGFloat(cell.w) * s
+        let centre = CGFloat(cell.x) * s + cellW / 2
+        let top = CGFloat(cell.deskY + 19) * s
+        let inner = cellW - 22
+        // The card may not reach into the station below.
+        let room = CGFloat(cell.y + DeckLayout.cellH - cell.deskY - 19) * s + 2
+        var size = min(13.5, max(9.5, 4.5 * s)), gap: CGFloat = 5, pad: CGFloat = 9
+        if (size + gap) * 2 + pad > room { size = 8.5; gap = 2.5; pad = 5 }   // the smallest windows
+        let small = size - 2
+        let line = size + gap
+
         let minutes = Int(max(0, idleFor)) / 60
-        let ago = minutes < 1 ? "NOW" : minutes < 60 ? "\(minutes)M" : "\(minutes / 60)H\(minutes % 60)M"
-        let status = "\(state.label.uppercased()) \(ago) · \(Format.modelName(session.info.model).uppercased()) · \(session.contextPercent)"
-        ctx.draw(Text(clipped(status, fits + 2)).font(small).foregroundColor(pal[1]),
-                 at: CGPoint(x: centre, y: top + fontSize + 3), anchor: .top)
-        // What they are doing this minute, while they are doing it.
-        if state == .working, let activity = session.info.currentActivity {
-            ctx.draw(Text(clipped(activity, fits + 2)).font(small).foregroundColor(pal[1]),
-                     at: CGPoint(x: centre, y: top + fontSize * 2 + 4), anchor: .top)
+        let ago = minutes < 1 ? "now" : minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
+        // What to call the state, and its colour. An unread reply is worth more than "Idle".
+        let (word, tint): (String, Color) = {
+            switch state {
+            case .working: return ("Working \(ago)", Color(red: 0.14, green: 0.40, blue: 0.84))
+            case .needsYou: return ("Needs you \(ago)", Color(red: 0.84, green: 0.38, blue: 0.04))
+            case .idle: return unread ? ("Reply ready", Color(red: 0.10, green: 0.52, blue: 0.28)) : ("Idle \(ago)", pal[1])
+            case .other: return (state.label, pal[1])
+            }
+        }()
+        let dim = pal[0].opacity(0.78)
+        let titleText = Text(session.displayTitle).font(.system(size: size, weight: .semibold)).foregroundColor(pal[0])
+        let pillText = Text(word).font(.system(size: small, weight: .bold)).foregroundColor(.white)
+        let modelText = Text(Format.modelName(session.info.model)).font(.system(size: small, weight: .medium)).foregroundColor(dim)
+        let percentText = Text(session.contextPercent).font(.system(size: small, weight: .medium).monospacedDigit()).foregroundColor(dim)
+        let activityText = state == .working ? session.info.currentActivity.map {
+            Text($0.prefix(120)).font(.system(size: small, design: .monospaced)).foregroundColor(pal[0].opacity(0.72))
+        } : nil
+
+        // Widths change about once a minute, so they are measured once and remembered.
+        func width(_ kind: String, _ words: String, _ text: Text) -> CGFloat {
+            DeckTextWidths.width("\(kind)\(size)|\(words)") { ctx.resolve(text).measure(in: CGSize(width: 2000, height: 40)).width }
         }
+        let hasContext = session.info.contextTokens != nil && session.contextWindow > 0
+        let pillW = min(inner, width("p", word, pillText) + 12)
+        let modelW = width("m", Format.modelName(session.info.model), modelText)
+        let percentW = width("c", session.contextPercent, percentText)
+        let barW: CGFloat = min(34, inner * 0.2)
+        // What fits beside the pill. The model name goes first, then the figure, then the bar.
+        var showModel = true, showBar = hasContext, showPercent = hasContext
+        func rowWidth() -> CGFloat {
+            pillW + (showModel ? 7 + modelW : 0) + (showBar ? 7 + barW : 0) + (showPercent ? 4 + percentW : 0)
+        }
+        if rowWidth() > inner { showModel = false }
+        if rowWidth() > inner { showPercent = false }
+        if rowWidth() > inner { showBar = false }
+        let rowW = rowWidth()
+        let titleW = min(inner, width("t", session.displayTitle, titleText))
+        let showActivity = activityText != nil && line * 3 + pad <= room
+        let activityW = showActivity ? min(inner, width("a", String(session.info.currentActivity?.prefix(120) ?? ""), activityText!)) : 0
+        let cardW = min(cellW - 6, max(titleW, rowW, activityW) + 16)
+        let cardH = line * (showActivity ? 3 : 2) + pad
+        let card = CGRect(x: (centre - cardW / 2).rounded(), y: (top - 4).rounded(), width: cardW.rounded(), height: cardH.rounded())
+        let shape = Path(roundedRect: card, cornerRadius: 6)
+        ctx.fill(shape, with: .color(pal[3].opacity(0.94)))
+        if state == .needsYou {
+            ctx.stroke(shape, with: .color(tint.opacity(0.45 + 0.55 * pulse(0.9))), lineWidth: 2)
+        } else {
+            ctx.stroke(shape, with: .color(selected ? pal[0] : pal[2]), lineWidth: selected ? 1.5 : 1)
+        }
+
+        var y = top + line / 2 - 1
+        ctx.draw(titleText, in: CGRect(x: centre - titleW / 2, y: y - line / 2, width: titleW, height: line))
+        y += line + 1
+        var x = centre - rowW / 2
+        let pillRect = CGRect(x: x, y: y - (small + 5) / 2, width: pillW, height: small + 5)
+        ctx.fill(Path(roundedRect: pillRect, cornerRadius: (small + 5) / 2), with: .color(tint))
+        ctx.draw(pillText, in: pillRect.insetBy(dx: 6, dy: 0).offsetBy(dx: 0, dy: 1.5))
+        x += pillW
+        if showModel {
+            ctx.draw(modelText, at: CGPoint(x: x + 7, y: y), anchor: .leading)
+            x += 7 + modelW
+        }
+        if showBar {
+            let track = CGRect(x: x + 7, y: y - 2.5, width: barW, height: 5)
+            ctx.fill(Path(roundedRect: track, cornerRadius: 2.5), with: .color(pal[2]))
+            let used = CGRect(x: x + 7, y: y - 2.5, width: max(3, barW * session.contextFraction), height: 5)
+            ctx.fill(Path(roundedRect: used, cornerRadius: 2.5), with: .color(Palette.context(session.contextFraction)))
+            x += 7 + barW
+        }
+        if showPercent { ctx.draw(percentText, at: CGPoint(x: x + 4, y: y), anchor: .leading) }
+        if showActivity, let activityText {
+            y += line
+            ctx.draw(activityText, in: CGRect(x: centre - activityW / 2, y: y - line / 2, width: activityW, height: line))
+        }
+    }
+}
+
+/// Measured widths of the Deck's card text. Measuring is the costly part of drawing text, and
+/// the words change about once a minute while the scene is drawn sixty times a second.
+enum DeckTextWidths {
+    private static let lock = NSLock()
+    private static var known: [String: CGFloat] = [:]
+
+    static func width(_ key: String, measure: () -> CGFloat) -> CGFloat {
+        lock.lock()
+        defer { lock.unlock() }
+        if let width = known[key] { return width }
+        if known.count > 600 { known.removeAll(keepingCapacity: true) }   // old minutes and old titles
+        let width = measure()
+        known[key] = width
+        return width
     }
 }
 
@@ -994,6 +1123,7 @@ enum DeckDemo {
             info.model = model
             info.contextTokens = context
             let at = Date().addingTimeInterval(-idleMinutes * 60)
+            info.lastReplyAt = at
             info.feed = [
                 FeedItem(id: "u\(i)", kind: .user, title: "", text: "Why does the model show as a dash on long chats? Fix it and tell me what changed.", time: at.addingTimeInterval(-240)),
                 FeedItem(id: "a\(i)", kind: .assistant, title: "", text: "I'll look at how the transcript tail is read.", time: at.addingTimeInterval(-230)),
@@ -1004,7 +1134,7 @@ enum DeckDemo {
                 FeedItem(id: "t\(i)e", kind: .tool, title: "Edit", text: "AgentDeck/Scanner.swift", time: at),
                 FeedItem(id: "t\(i)f", kind: .tool, title: "Bash", text: "swift test", time: at),
                 FeedItem(id: "r\(i)", kind: .assistant, title: "", text: reply, time: at),
-                FeedItem(id: "n\(i)", kind: .note, title: "", text: "Conversation compacted", time: at),
+                FeedItem(id: "n\(i)", kind: .note, title: "", text: "Compacted after 55m idle · 384k → 20k", time: at),
                 FeedItem(id: "v\(i)", kind: .user, title: "", text: "/model opus", time: at),
                 FeedItem(id: "w\(i)", kind: .assistant, title: "", text: "Switched. Building the release now.", time: at),
             ]
@@ -1026,7 +1156,7 @@ enum DeckDemo {
             make(1, "🚀 Ship the billing fix", "busy", "claude-fable-5-2", context: 362_000, subagents: 3, idleMinutes: 3, pace: 2_400),
             make(2, "Refactor the scanner", "idle", "claude-opus-5-5", context: 60_000, subagents: 0, idleMinutes: 0.1),
             make(3, "🐛 Flaky test hunt", "waiting_for_input", "claude-sonnet-5-5", context: 170_000, subagents: 0, idleMinutes: 1),
-            make(4, "Docs pass", "idle", "claude-haiku-5-5", context: 20_000, subagents: 0, idleMinutes: 45),
+            make(4, "Docs pass", "idle", "claude-haiku-5-5", context: 230_000, subagents: 0, idleMinutes: 45),
             make(5, "Migration dry run", "busy", "claude-fable-5-2", context: 900_000, subagents: 1, idleMinutes: 12, pace: 900, writing: true),
             make(6, "Port the parser", "idle", "gpt-5.5-codex", context: 48_000, subagents: 0, idleMinutes: 4, codex: true),
         ]

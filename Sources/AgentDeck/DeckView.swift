@@ -567,6 +567,14 @@ struct DeckChat: View {
                 Text("● \(doing) · \(Format.elapsed(since: session.statusUpdatedAt, now: timeline.date).uppercased())\(dots)")
                     .font(DeckFont.label).foregroundStyle(pal[1])
             }
+        } else if session.mayIdleCompact {
+            TimelineView(.periodic(from: .now, by: 20)) { timeline in
+                if let minutes = session.idleCompactMinutes(now: timeline.date) {
+                    Text("◷ IDLE · LIKELY TO AUTO-COMPACT IN \(minutes)M")
+                        .font(DeckFont.label).foregroundStyle(pal[1])
+                        .help("Claude Code usually compacts a chat this large after 55 minutes without a reply. Sending a message resets the clock.")
+                }
+            }
         } else if session.state == .needsYou, session.info.question == nil || session.provider != .claude {
             HStack(spacing: 8) {
                 Text("Waiting on you in the terminal, most likely a permission prompt.").font(DeckFont.body)
@@ -613,7 +621,7 @@ struct DeckLegend: View {
 
     private static let sections: [(String, [(String, String)])] = [
         ("THE CREW", [
-            ("At the desk, typing", "Working. The bubble is what on: prompt for a shell command, pencil for an edit, magnifier for reading or searching, globe for the web, gull for a subagent, lines for writing a reply, dots for thinking."),
+            ("At the desk, typing", "Working. The bubble is what on: prompt for a shell command, pencil for an edit, magnifier for reading or searching, globe for the web, gull for a subagent, lines for writing a reply, dots for thinking, a cross when the last step failed."),
             ("Waving under a !", "Needs you. The ship's cat sits on the desk of whoever has waited longest."),
             ("Tick overhead", "Finished a turn in the last few seconds."),
             ("Letter on the desk", "Finished a turn you have not opened yet."),
@@ -621,9 +629,11 @@ struct DeckLegend: View {
             ("Headwear", "Captain's hat: Fable or Mythos. Bandana: Opus. Cap: Sonnet. Bare head: Haiku or another model. Headset: Codex."),
         ]),
         ("THE STATION", [
+            ("The card", "Name, state and how long it has been in it, model, and context used. Blue: working. Orange with a pulsing edge: needs you. Green: a reply you have not opened. The bar turns yellow at 60% and red at 85%."),
             ("Crates by the desk", "Context used, one crate for each fifth started. The top one flashes past 80%."),
-            ("Gulls circling", "Subagents still running, up to six."),
+            ("Gulls circling", "Subagents still running, one gull each up to six. The tag above them gives the count."),
             ("Lamp on the desk", "Remote Control is on."),
+            ("Hourglass on the desk", "An idle chat over 200k tokens, within 25 minutes of the 55 idle minutes after which Claude Code usually compacts it. A message resets it."),
         ]),
         ("THE SHIP", [
             ("Speed and wake", "Output tokens a minute across every chat. At anchor when nobody is working."),

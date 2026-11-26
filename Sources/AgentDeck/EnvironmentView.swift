@@ -20,11 +20,13 @@ struct EnvironmentLoader<Content: View>: View {
 struct EnvironmentView: View {
     let session: AgentSession
     @State private var preview: EnvFile?
+    @State private var cost: SetupCost?
 
     var body: some View {
         EnvironmentLoader(directory: session.cwd) { report in
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: 12, alignment: .top)], spacing: 12) {
+                    if let cost { SetupCostCard(cost: cost, window: session.contextWindow) }
                     runtime(report)
                     fileSection("Instructions", "doc.text", report.instructions + report.rules,
                                 note: "Loaded into every turn · about \(Format.tokens(report.instructionTokens)) tokens",
@@ -44,6 +46,12 @@ struct EnvironmentView: View {
             }
         }
         .sheet(item: $preview) { FilePreview(file: $0) }
+        // Read once when the tab opens; the reader remembers the answer.
+        // Asked again when the first reply arrives, for a chat opened here before it had one.
+        .task(id: "\(session.transcriptPath ?? "")|\(session.info.lastReplyAt != nil)") {
+            guard let path = session.transcriptPath else { cost = nil; return }
+            cost = await Task.detached(priority: .utility) { SetupCostReader.read(path: path) }.value
+        }
     }
 
     private func runtime(_ report: EnvironmentReport) -> some View {
@@ -159,6 +167,74 @@ struct EnvironmentView: View {
                         detail: "\(rules.allow) allow · \(rules.deny) deny · \(rules.ask) ask") { preview = rules.file }
             }
         }
+    }
+}
+
+/// What this chat carried before its first message, and where it came from.
+struct SetupCostCard: View {
+    let cost: SetupCost
+    let window: Int
+
+    private static let colors: [Color] = [.blue, .orange, .purple, .teal, .pink, .green, .indigo, .gray]
+
+    var body: some View {
+        EnvCard(title: "Before your first message", icon: "scalemass", count: nil) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(Format.tokens(cost.tokens)).font(.title2.weight(.semibold).monospacedDigit())
+                Text("tokens" + (window > 0 ? " · \(percent(cost.tokens, of: window)) of the context window" : ""))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            GeometryReader { geo in
+                HStack(spacing: 1) {
+                    ForEach(Array(cost.parts.enumerated()), id: \.element.id) { i, part in
+                        Rectangle().fill(color(i))
+                            .frame(width: max(1, geo.size.width * Double(part.tokens) / Double(max(1, cost.tokens)) - 1))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+            }
+            .frame(height: 8)
+            .accessibilityHidden(true)
+            ForEach(Array(cost.parts.prefix(7).enumerated()), id: \.element.id) { i, part in
+                row(part.name, part.detail, part.tokens, swatch: color(i))
+            }
+            if cost.parts.count > 7 {
+                row("\(cost.parts.count - 7) smaller parts", "", cost.parts.dropFirst(7).reduce(0) { $0 + $1.tokens }, swatch: .gray)
+            }
+            if !cost.heaviest.isEmpty {
+                Text("Largest single items").font(.caption).foregroundStyle(.secondary).padding(.top, 3)
+                ForEach(cost.heaviest) { item in
+                    row(item.name, item.detail, item.tokens, swatch: nil)
+                }
+            }
+            Text("From what this chat's first request reported"
+                 + (cost.firstMessage > 0 ? ", less about \(Format.tokens(cost.firstMessage)) for the message itself" : "")
+                 + ". The split is estimated from the size of each part; an image in the first message is counted in. All of it is sent again on every turn, at the cached price while the cache is warm.")
+                .font(.caption).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func color(_ index: Int) -> Color { Self.colors[min(index, Self.colors.count - 1)] }
+
+    private func percent(_ part: Int, of whole: Int) -> String {
+        let value = Double(part) / Double(whole) * 100
+        return value < 10 ? String(format: "%.1f%%", value) : "\(Int(value.rounded()))%"
+    }
+
+    private func row(_ name: String, _ detail: String, _ tokens: Int, swatch: Color?) -> some View {
+        HStack(spacing: 8) {
+            if let swatch {
+                RoundedRectangle(cornerRadius: 2).fill(swatch).frame(width: 9, height: 9)
+            } else {
+                Image(systemName: "arrow.turn.down.right").font(.caption2).foregroundStyle(.tertiary).frame(width: 9)
+            }
+            Text(name).lineLimit(1)
+            if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            Spacer(minLength: 6)
+            Text("≈\(Format.tokens(tokens))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .font(.callout)
     }
 }
 

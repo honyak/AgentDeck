@@ -56,10 +56,7 @@ struct AgentDetailView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        let newest = session.info.feed.last { $0.kind == .assistant }?.id
-                        ForEach(session.info.feed) { item in
-                            FeedRow(item: item, latest: item.id == newest).id(item.id)
-                        }
+                        ActivityTranscript(session: session)
                         if session.info.feed.isEmpty {
                             Text("No activity recorded yet.")
                                 .foregroundStyle(.secondary)
@@ -203,6 +200,16 @@ struct AgentDetailView: View {
                     Label(branch, systemImage: "arrow.triangle.branch")
                 }
                 Label("\(Format.tokens(session.info.contextTokens)) context", systemImage: "gauge.with.dots.needle.33percent")
+                if session.mayIdleCompact {
+                    // The chat itself is not changing, so the clock has to drive this.
+                    TimelineView(.periodic(from: .now, by: 20)) { timeline in
+                        if let minutes = session.idleCompactMinutes(now: timeline.date) {
+                            Label("likely to auto-compact in \(minutes)m", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .foregroundStyle(.orange)
+                                .help("Claude Code usually compacts a chat this large after 55 minutes without a reply. Sending a message resets the clock.")
+                        }
+                    }
+                }
                 if let mode = session.info.permissionMode {
                     Label(mode, systemImage: "lock.shield")
                 }
@@ -331,6 +338,36 @@ struct AgentDetailView: View {
     }
 }
 
+/// The conversation in the app's own look. The same entries, in the same order and with
+/// the same folding, as `DeckTranscript`, so one chat reads the same in both places.
+struct ActivityTranscript: View {
+    let session: AgentSession
+
+    var body: some View {
+        let newest = session.info.feed.last { $0.kind == .assistant }?.id
+        let entries = ChatEntry.entries(session.info.feed)
+        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            switch entry {
+            case .message(let item):
+                FeedRow(item: item, latest: item.id == newest)
+            case .steps(let steps):
+                let failed = steps.contains(where: \.failed)
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: failed ? "xmark.circle" : "wrench.and.screwdriver")
+                        .foregroundStyle(failed ? Palette.red : .secondary)
+                        .frame(width: 18)
+                    ToolSteps(steps: steps, style: .plain,
+                              live: index == entries.count - 1 && session.state == .working)
+                    Spacer(minLength: 8)
+                    if let time = steps.last?.time {
+                        Text(time, style: .time).font(.caption2).foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct FeedRow: View {
     let item: FeedItem
     /// The newest reply is shown in full; older long ones fold.
@@ -357,12 +394,7 @@ struct FeedRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 switch item.kind {
                 case .tool:
-                    (Text(item.title).fontWeight(.medium)
-                     + Text(item.text.isEmpty ? "" : "  \(item.text)").foregroundStyle(.secondary)
-                     + Text(item.failed ? "  failed" : "").foregroundStyle(Palette.red))
-                        .font(.callout.monospaced())
-                        .lineLimit(2)
-                        .textSelection(.enabled)
+                    EmptyView()             // tool calls are drawn folded, as ToolSteps
                 case .user:
                     Text(item.text)
                         .padding(8)
@@ -386,7 +418,7 @@ struct FeedRow: View {
         switch item.kind {
         case .user: return "person.fill"
         case .assistant, .note: return "sparkle"
-        case .tool: return item.failed ? "xmark.circle" : "wrench.and.screwdriver"
+        case .tool: return "wrench.and.screwdriver"
         }
     }
 
@@ -394,7 +426,7 @@ struct FeedRow: View {
         switch item.kind {
         case .user: return .accentColor
         case .assistant, .note: return .purple
-        case .tool: return item.failed ? Palette.red : .secondary
+        case .tool: return .secondary
         }
     }
 }

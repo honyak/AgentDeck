@@ -121,7 +121,7 @@ final class SessionScanner {
         return info
     }
 
-    private func parse(path: String, size: UInt64, window: UInt64) -> TranscriptInfo {
+    func parse(path: String, size: UInt64, window: UInt64) -> TranscriptInfo {
         var info = TranscriptInfo()
         guard let handle = FileHandle(forReadingAtPath: path) else { return info }
         defer { try? handle.close() }
@@ -136,6 +136,7 @@ final class SessionScanner {
             .map { Array($0.utf8) }
         var feed: [FeedItem] = []
         var toolRows: [String: Int] = [:]          // tool call id -> its place in the feed
+        var boundaryNoted = false                   // the compaction about to be summarised is already in the feed
 
         for (index, line) in lines.enumerated() {
             // Oversized lines are tool results carrying screenshots; nothing shown comes from them.
@@ -160,6 +161,7 @@ final class SessionScanner {
                     if total > 0 { info.contextTokens = total }
                 }
                 let time = (d["timestamp"] as? String).flatMap(isoFractional.date)
+                if let time { info.lastReplyAt = time }
                 for (b, block) in ((msg["content"] as? [[String: Any]]) ?? []).enumerated() {
                     let id = "\(d["uuid"] as? String ?? "\(index)")-\(b)"
                     switch block["type"] as? String {
@@ -180,12 +182,39 @@ final class SessionScanner {
                         break
                     }
                 }
+            case "attachment":
+                // A message typed while the agent was mid-turn is recorded as a queued command,
+                // not as a user record. (No transcript checked recorded one both ways.)
+                guard d["isSidechain"] as? Bool != true, let a = d["attachment"] as? [String: Any],
+                      a["type"] as? String == "queued_command",
+                      (a["origin"] as? [String: Any])?["kind"] as? String == "human" else { continue }
+                var raw = a["prompt"] as? String ?? ""
+                if raw.isEmpty, let blocks = a["prompt"] as? [[String: Any]] {
+                    raw = blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                }
+                let time = (d["timestamp"] as? String).flatMap(isoFractional.date)
+                if let shown = TranscriptText.user(raw) {
+                    feed.append(FeedItem(id: "\(d["uuid"] as? String ?? "\(index)")-queued", kind: shown.kind, title: "",
+                                         text: clip(shown.text, 4000), time: time))
+                }
+            case "system":
+                guard d["subtype"] as? String == "compact_boundary", d["isSidechain"] as? Bool != true else { continue }
+                let meta = d["compactMetadata"] as? [String: Any] ?? [:]
+                let time = (d["timestamp"] as? String).flatMap(isoFractional.date)
+                let idle = time.flatMap { at in info.lastReplyAt.map { at.timeIntervalSince($0) } }
+                feed.append(FeedItem(id: "\(d["uuid"] as? String ?? "\(index)")-compact", kind: .note, title: "",
+                                     text: TranscriptText.compaction(trigger: meta["trigger"] as? String,
+                                                                     before: meta["preTokens"] as? Int,
+                                                                     after: meta["postTokens"] as? Int, idle: idle),
+                                     time: time))
+                boundaryNoted = true
             case "user":
                 if d["isSidechain"] as? Bool == true || d["isMeta"] as? Bool == true { continue }
                 if let b = d["gitBranch"] as? String, !b.isEmpty { info.gitBranch = b }
                 guard let msg = d["message"] as? [String: Any] else { continue }
                 let time = (d["timestamp"] as? String).flatMap(isoFractional.date)
                 if d["isCompactSummary"] as? Bool == true {
+                    if boundaryNoted { boundaryNoted = false; continue }
                     feed.append(FeedItem(id: "\(d["uuid"] as? String ?? "\(index)")-compact", kind: .note, title: "",
                                          text: "Conversation compacted", time: time))
                     continue
@@ -213,7 +242,7 @@ final class SessionScanner {
                 break
             }
         }
-        info.feed = Array(feed.suffix(80))
+        info.feed = Array(feed.suffix(160))
         return info
     }
 

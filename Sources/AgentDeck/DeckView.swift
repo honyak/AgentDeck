@@ -376,6 +376,7 @@ struct DeckChat: View {
     @FocusState private var typing: Bool
     @State private var atEnd = true
     @State private var contentLength: CGFloat = 0
+    @State private var settling = false
 
     private var draft: Binding<String> {
         Binding(get: { store.drafts[session.id] ?? "" }, set: { store.drafts[session.id] = $0 })
@@ -509,7 +510,14 @@ struct DeckChat: View {
                     // Only scrolling moves the end without the content changing length. When the
                     // content grows, where the reader was beforehand is what counts, so the
                     // answer is left as it stood.
-                    if abs(end.length - contentLength) < 0.5 {
+                    let resized = abs(end.length - contentLength) >= 0.5
+                    if settling {
+                        // Rows are measured as they scroll into view, which moves the end again.
+                        // Keep going back to it until a pass leaves the length alone.
+                        if resized { DispatchQueue.main.async { proxy.scrollTo("end", anchor: .bottom) } }
+                        else { settling = false }
+                    }
+                    if !resized {
                         let now = end.offset <= viewport.size.height + 28
                         if now != atEnd { atEnd = now }
                     }
@@ -526,14 +534,25 @@ struct DeckChat: View {
                 .onChange(of: session.info.feed.last?.id) { follow(proxy) }
                 .onChange(of: session.state) { follow(proxy) }
                 .onChange(of: session.id) { atEnd = true; follow(proxy) }
+                // Privacy Mode swaps every message for a shorter stand-in and back again. The
+                // conversation changes length under the reader, so put them back at the end
+                // if that is where they were.
+                .onChange(of: store.privacyMode) { follow(proxy, settling: true) }
             }
         }
     }
 
-    private func follow(_ proxy: ScrollViewProxy) {
+    private func follow(_ proxy: ScrollViewProxy, settling: Bool = false) {
         guard atEnd else { return }
         // After this pass, so the new row has been laid out.
         DispatchQueue.main.async { proxy.scrollTo("end", anchor: .bottom) }
+        // When every row changes height at once, one scroll lands on an estimate. The
+        // measurements then drive further scrolls (see the preference handler) until the
+        // length holds still; the timer only stops that if it somehow never does.
+        if settling {
+            self.settling = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.settling = false }
+        }
     }
 
     /// What the agent is doing right now, at the foot of the conversation.

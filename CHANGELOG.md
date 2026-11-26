@@ -2,6 +2,10 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.8.1
+
+- Toggling Privacy Mode no longer leaves the chat scrolled partway up.
+
 ## 0.8.0
 
 - The Deck is drawn every frame, with smoother sea, weather and motion. Reduce Motion holds it still.

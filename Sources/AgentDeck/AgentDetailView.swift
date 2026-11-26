@@ -72,6 +72,14 @@ struct AgentDetailView: View {
                 .onAppear { proxy.scrollTo("bottom") }
                 .onChange(of: session.info.feed.last?.id) { proxy.scrollTo("bottom") }
                 .onChange(of: session.id) { proxy.scrollTo("bottom") }
+                // Privacy Mode changes the length of every message, so return to the newest one,
+                // as this view does for any new activity. Rows are measured as they scroll into
+                // view, so one scroll lands on an estimate; a few spaced ones settle it.
+                .onChange(of: store.privacyMode) {
+                    for delay in [0, 0.15, 0.4, 0.8] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { proxy.scrollTo("bottom") }
+                    }
+                }
             }
             }
             if session.provider == .claude, let question = session.info.question, session.state == .needsYou {

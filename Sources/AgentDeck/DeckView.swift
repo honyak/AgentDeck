@@ -55,6 +55,8 @@ struct DeckView: View {
     @State private var meowUntil = Date.distantPast
     @State private var motion = DeckMotion()
     @State private var legendOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var activeState
 
     private var palette: DeckPalette { DeckPalette.named(paletteId) }
     private var selectedSession: AgentSession? { store.sessions.first { $0.id == selected } }
@@ -134,11 +136,15 @@ struct DeckView: View {
                 .padding(.horizontal, 12)
                 .frame(height: 28)
                 .background(pal[0])
-                TimelineView(.periodic(from: .now, by: 0.125)) { timeline in
+                // Every display frame while there is fast motion to show and AgentDeck is in front;
+                // half that at anchor in fair weather, or beside another app. With Reduce Motion
+                // on nothing travels, and the scene only keeps up with what the crew are doing.
+                let lively = store.workingCount > 0 || storm > 0
+                TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : activeState == .inactive || !lively ? 1.0 / 30 : 1.0 / 60)) { timeline in
                     DeckCanvas(sessions: crew, layout: layout, palette: pal, date: timeline.date,
                                motion: motion, selected: selected, hovered: hovered, lifted: lifted,
                                storm: storm, meow: timeline.date < meowUntil, helmHovered: helmHovered || helmOpen,
-                               pace: pace, rations: shownMeters.map(\.percent), unread: store.unread)
+                               pace: pace, rations: shownMeters.map(\.percent), unread: store.unread, still: reduceMotion)
                 }
                 .contentShape(Rectangle())
                 .onContinuousHover { phase in
@@ -182,7 +188,7 @@ struct DeckView: View {
     }
 
     private func click(_ point: CGPoint, _ layout: DeckLayout, _ crew: [AgentSession]) {
-        if layout.hitsCat(point, t: Date().timeIntervalSinceReferenceDate, keeping: DeckCrew.longestWaiting(crew)) {
+        if layout.hitsCat(point, t: reduceMotion ? 0 : Date().timeIntervalSinceReferenceDate, keeping: DeckCrew.longestWaiting(crew)) {
             meowUntil = Date().addingTimeInterval(2.5)
             return
         }

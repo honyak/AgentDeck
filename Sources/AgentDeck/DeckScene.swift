@@ -85,7 +85,7 @@ struct DeckLayout {
     }
 
     struct CatPlace {
-        let x: Int
+        let x: Double
         let y: Int
         let walking: Bool
         let facingRight: Bool
@@ -95,21 +95,23 @@ struct DeckLayout {
     /// is waiting on you it sits on their desk instead, until you answer.
     func cat(at t: Double, keeping watch: String? = nil) -> CatPlace? {
         if let cell = cells.first(where: { $0.id == watch }) {
-            return CatPlace(x: cell.deskX, y: cell.deskY - 4, walking: false, facingRight: false)
+            return CatPlace(x: Double(cell.deskX), y: cell.deskY - 4, walking: false, facingRight: false)
         }
         let span = hullR - hullL - 50
         guard span > 40 else { return nil }
         let cycle = t.truncatingRemainder(dividingBy: 64) / 64
-        let y = hullBottom - 13, left = hullL + 22
-        if cycle < 0.4 { return CatPlace(x: left + Int(cycle / 0.4 * Double(span)), y: y, walking: true, facingRight: true) }
-        if cycle < 0.5 { return CatPlace(x: left + span + 2, y: y, walking: false, facingRight: true) }
-        if cycle < 0.9 { return CatPlace(x: left + Int((1 - (cycle - 0.5) / 0.4) * Double(span)), y: y, walking: true, facingRight: false) }
+        let y = hullBottom - 13, left = Double(hullL + 22), reach = Double(span)
+        // Eases away from each end and into the next, rather than starting at full pace.
+        func eased(_ f: Double) -> Double { f * f * (3 - 2 * f) }
+        if cycle < 0.4 { return CatPlace(x: left + eased(cycle / 0.4) * reach, y: y, walking: true, facingRight: true) }
+        if cycle < 0.5 { return CatPlace(x: left + reach + 2, y: y, walking: false, facingRight: true) }
+        if cycle < 0.9 { return CatPlace(x: left + (1 - eased((cycle - 0.5) / 0.4)) * reach, y: y, walking: true, facingRight: false) }
         return CatPlace(x: left, y: y, walking: false, facingRight: false)
     }
 
     func hitsCat(_ point: CGPoint, t: Double, keeping watch: String? = nil) -> Bool {
         guard let c = cat(at: t, keeping: watch) else { return false }
-        let x = Int(point.x / scale), y = Int(point.y / scale)
+        let x = Double(point.x / scale), y = Int(point.y / scale)
         return x >= c.x - 5 && x <= c.x + 17 && y >= c.y - 7 && y <= c.y + 11
     }
 
@@ -127,18 +129,36 @@ struct DeckLayout {
     }
 }
 
-/// Keeps the sea scrolling smoothly while the ship's speed changes.
+/// What carries over from one frame to the next: how far the sea has run, and the speed
+/// and weather the scene is easing towards.
 final class DeckMotion {
     var phase = 0.0
+    var speed = 0.0
+    var storm = 0.0
     var last: Date?
 
-    func advance(to date: Date, speed: Double) {
-        if let last { phase += speed * min(0.5, max(0, date.timeIntervalSince(last))) }
-        last = date
+    /// The ship gathers and loses way over a couple of seconds, and weather rolls in over
+    /// several, so neither one lurches when the numbers behind it change.
+    func advance(to date: Date, speed target: Double, storm weather: Double) {
+        guard let last else {
+            speed = target
+            storm = weather
+            self.last = date
+            return
+        }
+        let dt = min(0.5, max(0, date.timeIntervalSince(last)))
+        speed += (target - speed) * (1 - exp(-dt / 1.8))
+        storm += (weather - storm) * (1 - exp(-dt / 4))
+        // Easing never quite arrives; close enough is treated as there, so a cleared storm
+        // or a ship at anchor stops costing anything.
+        if abs(target - speed) < 0.05 { speed = target }
+        if abs(weather - storm) < 0.002 { storm = weather }
+        phase += speed * dt
+        self.last = date
     }
 }
 
-/// The ship, drawn fresh each frame from the sessions. Nothing here keeps state.
+/// The ship, drawn fresh each frame from the sessions. Only `DeckMotion` keeps state.
 struct DeckCanvas: View {
     let sessions: [AgentSession]
     let layout: DeckLayout
@@ -159,31 +179,42 @@ struct DeckCanvas: View {
     var rations: [Double] = []
     /// Chats with a finished turn nobody has opened.
     var unread: Set<String> = []
+    /// Reduce Motion: nothing travels. The sea, rain and ship hold still and only the
+    /// crew's own small animations and the state they show carry on.
+    var still = false
 
     var body: some View {
         Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
             let working = sessions.contains { $0.state == .working }
             // Square root, so one busy agent already moves the ship and ten do not blur it.
             let drive = working ? min(1, (Double(max(pace, 0)) / 20_000).squareRoot()) : 0
-            motion.advance(to: date, speed: working ? 8 + 36 * drive : 0)
+            let speed = working ? 8 + 36 * drive : 0
+            if still { motion.speed = speed; motion.storm = storm; motion.last = date }
+            else { motion.advance(to: date, speed: speed, storm: storm) }
             DeckPainter(ctx: ctx, layout: layout, pal: palette, t: date.timeIntervalSinceReferenceDate,
-                        phase: motion.phase, underWay: working, storm: storm, drive: drive)
+                        phase: motion.phase, way: min(1, motion.speed / 30), storm: motion.storm, still: still)
                 .paint(sessions: sessions, size: size, selected: selected, hovered: hovered, now: date,
                        lifted: lifted, meow: meow, helmHovered: helmHovered, rations: rations, unread: unread)
         }
     }
 }
 
+/// Sprites are whole virtual pixels and stay crisp. Motion is not: anything that travels is
+/// placed between pixels and slid there, so it glides instead of stepping a pixel at a time.
+/// Only character animation (typing, walking, blinking) keeps its eight-frames-a-second beat.
 struct DeckPainter {
-    let ctx: GraphicsContext
+    var ctx: GraphicsContext
     let layout: DeckLayout
     let pal: DeckPalette
     let t: Double
     let phase: Double
-    let underWay: Bool
+    /// 0...1: how much way the ship has on. Lengthens and brightens the wake.
+    var way = 0.0
     var storm = 0.0
-    /// 0...1: how hard the crew is producing. Lengthens the wake.
-    var drive = 0.0
+    var still = false
+
+    /// The clock everything that travels runs on. It stops with Reduce Motion.
+    private var glide: Double { still ? 0 : t }
 
     private var s: CGFloat { layout.scale }
     private var frame: Int { Int(t * 8) }
@@ -225,6 +256,53 @@ struct DeckPainter {
         px(x + 1, y + 1, w - 2, h - 2, fill)
     }
 
+    /// A copy that draws shifted by part of a virtual pixel, in half-point steps.
+    private func moved(_ dx: Double, _ dy: Double) -> DeckPainter {
+        var copy = self
+        copy.ctx.translateBy(x: (CGFloat(dx) * s * 2).rounded() / 2, y: (CGFloat(dy) * s * 2).rounded() / 2)
+        return copy
+    }
+
+    private func faded(_ opacity: Double) -> DeckPainter {
+        var copy = self
+        copy.ctx.opacity = ctx.opacity * min(1, max(0, opacity))
+        return copy
+    }
+
+    /// For a position between pixels: the painter to draw with, and the whole pixel to draw at.
+    private func at(_ x: Double, _ y: Double) -> (p: DeckPainter, x: Int, y: Int) {
+        let ix = Int(x.rounded(.down)), iy = Int(y.rounded(.down))
+        return (moved(x - Double(ix), y - Double(iy)), ix, iy)
+    }
+
+    /// A rectangle anywhere, for things that only ever glide: water, foam.
+    private func soft(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect {
+        func snap(_ v: Double) -> CGFloat { (CGFloat(v) * s * 2).rounded() / 2 }
+        let x0 = snap(x), y0 = snap(y)
+        return CGRect(x: x0, y: y0, width: max(0.5, snap(x + w) - x0), height: max(0.5, snap(y + h) - y0))
+    }
+
+    private func fill(_ rect: CGRect, _ shade: Int, _ opacity: Double = 1) {
+        ctx.fill(Path(rect), with: .color(pal[shade].opacity(min(1, max(0, opacity)))))
+    }
+
+    /// -1...1, `hz` times a second. `offset` is a fraction of a cycle.
+    private func swing(_ hz: Double, _ offset: Double = 0) -> Double { sin((glide * hz + offset) * 2 * .pi) }
+
+    /// Which streak of foam this is, counted from one that never changes as the wake slides.
+    /// `k` is its place astern this frame; a streak moves from place `k` to `k + 1` each time
+    /// the wake has run twelve pixels, and must keep its own sway when it does.
+    static func foamStreak(place k: Int, phase: Double) -> Double { Double(k) - (phase / 12).rounded(.down) }
+
+    /// Opacity levels for batched fills. Enough of them that a fade reads as a fade, and
+    /// the lowest is nearly nothing, so things arrive and leave without a pop.
+    private static let levels = 16
+    private func level(_ amount: Double) -> Int { min(Self.levels - 1, max(0, Int(amount * Double(Self.levels)))) }
+    private func opacity(_ level: Int) -> Double { (Double(level) + 0.5) / Double(Self.levels) }
+
+    /// 0...1, `hz` times a second.
+    private func pulse(_ hz: Double, _ offset: Double = 0) -> Double { (swing(hz, offset) + 1) / 2 }
+
     private static func hash(_ text: String) -> Int {
         var h: UInt32 = 2_166_136_261
         for b in text.utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
@@ -244,25 +322,29 @@ struct DeckPainter {
     func paint(sessions: [AgentSession], size: CGSize, selected: String?, hovered: String?, now: Date,
                lifted: (id: String, at: CGPoint)? = nil, meow: Bool = false, helmHovered: Bool = false,
                rations: [Double] = [], unread: Set<String> = []) {
-        ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(pal[1]))
+        let everything = Path(CGRect(origin: .zero, size: size))
+        ctx.fill(everything, with: .color(pal[1]))
         sea()
         whale()
-        wake()
-        hull(helmHovered: helmHovered, rations: rations)
+        if storm > 0 { ctx.fill(everything, with: .color(pal[0].opacity(0.16 * storm))) }   // a heavy sky darkens the water
+        // The ship rides the swell, and everything aboard rides with it.
+        let ship = moved(0, swing(0.16) * (0.35 + 1.1 * storm))
+        ship.wake()
+        ship.hull(helmHovered: helmHovered, rations: rations)
         rain()                                                         // under the crew, so labels stay clean
         for (i, session) in sessions.enumerated() where i < layout.cells.count {
-            station(session, layout.cells[i], selected: session.id == selected, hovered: session.id == hovered,
-                    lifted: session.id == lifted?.id, unread: unread.contains(session.id), now: now)
+            ship.station(session, layout.cells[i], selected: session.id == selected, hovered: session.id == hovered,
+                         lifted: session.id == lifted?.id, unread: unread.contains(session.id), now: now)
         }
         // Spare places on deck get a cargo hatch rather than bare boards.
         if let last = layout.cells.last, let first = layout.cells.first, !sessions.isEmpty {
             var x = last.x + last.w
             while x + last.w <= layout.hullR, last.y > first.y || layout.cells.count == 1 {
-                hatch(x + (last.w - 34) / 2, last.y + 28)
+                ship.hatch(x + (last.w - 34) / 2, last.y + 28)
                 x += last.w
             }
         }
-        cat(meow: meow, keeping: DeckCrew.longestWaiting(sessions))
+        ship.cat(meow: meow, keeping: DeckCrew.longestWaiting(sessions))
         if let lifted, let session = sessions.first(where: { $0.id == lifted.id }) {
             let x = Int(lifted.at.x / s) - 7, y = Int(lifted.at.y / s) - 12
             px(x + 2, y + 19, 10, 2, 2)                                // shadow under the dangling feet
@@ -275,48 +357,101 @@ struct DeckPainter {
         }
     }
 
-    /// Rain when a plan limit is nearly spent: heavier the closer it gets.
+    /// Rain when a plan limit is nearly spent: heavier the closer it gets. Each drop keeps
+    /// its own lane and speed and falls the whole height of the scene, so more rain is more
+    /// streaks, not more noise.
     private func rain() {
         guard storm > 0 else { return }
-        let drops = Int(storm * Double(layout.vw * layout.vh) / 560) + 6
-        var rain = Path()
-        for i in 0..<drops {
+        // A fractional count: the newest drop fades in as the weather builds and is the
+        // first to fade out as it eases, so the rain thickens and thins a drop at a time.
+        let amount = Double(layout.vw * layout.vh) / 420 * storm
+        let count = Int(amount.rounded(.up))
+        let slant = 0.38
+        let span = Double(layout.vh + 30), width = Double(layout.vw) + span * slant
+        var near = Path(), far = Path()
+        for i in 0..<count {
             let h = Self.hash(i, 911)
-            let x = ((h % (layout.vw + 60)) - frame * 3 % (layout.vw + 60) + layout.vw + 60) % (layout.vw + 60)
-            let y = ((h >> 9) % layout.vh + frame * 7) % layout.vh
-            rain.addRect(pixelRect(x, y, 1, 2))
-            rain.addRect(pixelRect(x - 1, y + 2, 1, 2))
+            let close = h % 3 == 0
+            let speed = (close ? 150.0 : 105.0) + Double((h >> 5) & 31)          // virtual pixels a second
+            let fall = (Double((h >> 10) % 2048) / 2048 * span + glide * speed).truncatingRemainder(dividingBy: span)
+            let x = Double(h % 4096) / 4096 * width - fall * slant, y = fall - 15
+            let length = close ? 7.0 : 4.5
+            if i == count - 1, amount < Double(count) {
+                var newest = Path()
+                newest.move(to: CGPoint(x: x * s, y: y * s))
+                newest.addLine(to: CGPoint(x: (x - length * slant) * s, y: (y + length) * s))
+                ctx.stroke(newest, with: .color(pal[2].opacity(0.7 * (amount - Double(count - 1)))),
+                           style: StrokeStyle(lineWidth: max(1, s * 0.6), lineCap: .round))
+            } else if close {
+                near.move(to: CGPoint(x: x * s, y: y * s))
+                near.addLine(to: CGPoint(x: (x - length * slant) * s, y: (y + length) * s))
+            } else {
+                far.move(to: CGPoint(x: x * s, y: y * s))
+                far.addLine(to: CGPoint(x: (x - length * slant) * s, y: (y + length) * s))
+            }
         }
-        ctx.fill(rain, with: .color(pal[2]))
+        let weight = min(1, 0.35 + storm)
+        ctx.stroke(far, with: .color(pal[2].opacity(0.5 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.45), lineCap: .round))
+        ctx.stroke(near, with: .color(pal[2].opacity(0.95 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.7), lineCap: .round))
     }
 
+    /// Two layers of water. Long bands of swell drift by slowly underneath; small crests
+    /// ride over them at the ship's speed. Both are placed between pixels and fade in and
+    /// out, so nothing steps or blinks. There is a slow current even at anchor.
     private func sea() {
-        let shift = Int(phase)
+        let scroll = phase + glide * 1.6
+
+        // The swell is built from three-pixel segments. Each keeps its own strength and
+        // slides with the water, so a band travels whole instead of switching segments on
+        // and off as it passes. It is further off, so it passes more slowly.
+        let lift = 1.5 + storm * 2.6
+        let far = scroll * 0.6
+        let step = (far / 3).rounded(.down), slid = far - step * 3
+        var swell = Array(repeating: Path(), count: Self.levels)
+        for row in 0...(layout.vh / 22 + 1) {
+            let base = Double(row) * 22 + 6
+            let lane = Double(Self.hash(row, 77) % 628) / 100
+            for column in stride(from: -6, to: layout.vw + 6, by: 3) {
+                let u = Double(column) + step * 3                        // fixed to the segment, not the screen
+                let strength = sin(u / 67 + lane * 3) + 0.5 * sin(u / 23 + lane) + storm * 0.5
+                guard strength > 0.35 else { continue }
+                let y = base + sin(u / 31 + lane + glide * 0.55) * lift
+                swell[level((strength - 0.35) / 1.1)].addRect(soft(Double(column) - slid, y, 3, 1))
+            }
+        }
+        for index in 0..<Self.levels where !swell[index].isEmpty {
+            ctx.fill(swell[index], with: .color(pal[2].opacity(opacity(index) * min(0.5, 0.32 * (1 + storm * 0.5)))))
+        }
+
+        let shift = Int(scroll.rounded(.down))
+        let between = scroll - Double(shift)
         let first = shift / 28 - 1
-        // Waves never overlap one another. Batch each shade instead of issuing
-        // thousands of individual Canvas fills on a large display every frame.
-        var waves = Path(), glints = Path()
+        let density = 46 + storm * 34
+        var crests = Array(repeating: Path(), count: Self.levels), glints = Array(repeating: Path(), count: Self.levels)
         for k in first...(first + layout.vw / 28 + 2) {
             for gy in 0...(layout.vh / 14) {
                 let h = Self.hash(k, gy)
-                guard h % 100 < 46 + Int(storm * 34) else { continue }
-                let x = k * 28 - shift + (h >> 8) % 14, y = gy * 14 + (h >> 12) % 8
-                if h % 100 < 5 {
-                    if (frame / 3 + h) % 3 == 0 { glints.addRect(pixelRect(x, y, 1, 1)) }
-                    else { waves.addRect(pixelRect(x, y, 1, 1)) }
-                } else if (frame / 5 + h) % 2 == 0 {
-                    waves.addRect(pixelRect(x + 1, y, 2, 1))
-                    waves.addRect(pixelRect(x, y + 1, 1, 1))
-                    waves.addRect(pixelRect(x + 3, y + 1, 1, 1))
+                let rank = Double(h % 100)
+                // Crests near the limit are faint, so rougher weather brings them in gradually.
+                let presence = min(1, (density - rank) / 8)
+                guard presence > 0 else { continue }
+                let own = Double((h >> 4) & 0xff) / 255
+                let x = Double(k * 28 - shift + (h >> 8) % 14) - between
+                let y = Double(gy * 14 + (h >> 12) % 8) + swing(0.22, own) * (0.6 + storm * 1.3)
+                if rank < 5 {
+                    glints[level(presence * pulse(0.35, own))].addRect(soft(x, y, 1, 1))
                 } else {
-                    waves.addRect(pixelRect(x, y, 1, 1))
-                    waves.addRect(pixelRect(x + 3, y, 1, 1))
-                    waves.addRect(pixelRect(x + 1, y + 1, 2, 1))
+                    let index = level(presence * (0.5 + 0.5 * pulse(0.12, own)))
+                    crests[index].addRect(soft(x + 1, y, 2, 1))
+                    crests[index].addRect(soft(x, y + 1, 1, 1))
+                    crests[index].addRect(soft(x + 3, y + 1, 1, 1))
                 }
             }
         }
-        ctx.fill(waves, with: .color(pal[2]))
-        ctx.fill(glints, with: .color(pal[3]))
+        for index in 0..<Self.levels {
+            if !crests[index].isEmpty { ctx.fill(crests[index], with: .color(pal[2].opacity(opacity(index)))) }
+            if !glints[index].isEmpty { ctx.fill(glints[index], with: .color(pal[3].opacity(opacity(index)))) }
+        }
     }
 
     private static let whaleRows = [
@@ -330,32 +465,42 @@ struct DeckPainter {
     /// Swims past in the open water above the ship about once a minute.
     private func whale() {
         guard layout.hullTop >= 20 else { return }
+        guard !still else { return }
         let u = t.truncatingRemainder(dividingBy: 55) / 55
         guard u < 0.45 else { return }
-        let x = layout.vw + 20 - Int(u / 0.45 * Double(layout.vw + 60))
-        let y = layout.hullTop / 2 - 1
-        sprite(Self.whaleRows, x, y)
-        if Int(t) % 5 < 2 {
-            let up = frame % 2
-            px(x + 3, y - 2 - up, 1, 2, 3); px(x + 2, y - 4 - up, 1, 1, 3); px(x + 4, y - 4 - up, 1, 1, 3)
+        let (p, x, y) = at(Double(layout.vw + 20) - u / 0.45 * Double(layout.vw + 60),
+                           Double(layout.hullTop / 2 - 1) + swing(0.4) * 0.7)
+        p.sprite(Self.whaleRows, x, y)
+        // It blows every five seconds: the spout climbs and thins out.
+        let blow = t.truncatingRemainder(dividingBy: 5) / 1.6
+        if blow < 1 {
+            let spout = p.moved(0, -blow * 3).faded(min(1, blow * 6) * (1 - blow * blow))
+            spout.px(x + 3, y - 2, 1, 2, 3); spout.px(x + 2, y - 4, 1, 1, 3); spout.px(x + 4, y - 4, 1, 1, 3)
         }
     }
 
+    /// Foam streams astern and spreads as it goes, fading with distance. It grows and
+    /// fades with the ship's speed rather than switching on.
     private func wake() {
-        guard underWay else { return }
-        let mid = (layout.hullTop + layout.hullBottom) / 2
-        let slide = Int(phase) % 12
-        for k in 0..<(3 + Int((drive * 8).rounded())) {
-            let x = layout.hullL - 8 - k * 12 - slide
-            px(x, layout.hullTop + 3 - k * 3, 6, 1, 3)
-            px(x, layout.hullBottom - 2 + k * 3, 6, 1, 3)
-            px(x + 3, mid + ((k + frame / 2) % 3 - 1) * 5, 4, 1, 2)
+        guard way > 0.02 else { return }
+        let mid = Double(layout.hullTop + layout.hullBottom) / 2
+        let strength = min(1, way * 3)
+        let reach = 3 + way * 8
+        let slide = phase.truncatingRemainder(dividingBy: 12) / 12
+        for k in 0..<12 {
+            let astern = Double(k) + slide
+            let alpha = strength * max(0, 1 - astern / reach) * min(1, astern * 2)
+            guard alpha > 0.02 else { continue }
+            let x = Double(layout.hullL - 8) - astern * 12
+            fill(soft(x, Double(layout.hullTop + 3) - astern * 3, 6, 1), 3, alpha)
+            fill(soft(x, Double(layout.hullBottom - 2) + astern * 3, 6, 1), 3, alpha)
+            fill(soft(x + 3, mid + swing(0.5, Self.foamStreak(place: k, phase: phase) * 0.37) * 5, 4, 1), 2, alpha)
         }
-        let tip = layout.hullR + DeckLayout.bowLen + 2
+        let tip = Double(layout.hullR + DeckLayout.bowLen + 2)
         for i in 0..<3 {
-            let flick = (frame / 2 + i) % 2
-            px(tip - i * 5 + flick, mid - 4 - i * 4, 2, 1, 3)
-            px(tip - i * 5 + flick, mid + 3 + i * 4, 2, 1, 3)
+            let x = tip - Double(i) * 5 + swing(1.4, Double(i) * 0.3) * 0.9
+            fill(soft(x, mid - 4 - Double(i) * 4, 2, 1), 3, strength)
+            fill(soft(x, mid + 3 + Double(i) * 4, 2, 1), 3, strength)
         }
     }
 
@@ -381,10 +526,11 @@ struct DeckPainter {
         px(x + 2, y + 1, 6, 10, 3); px(x + 1, y + 2, 8, 8, 3)
         let low = used >= 80
         let level = used >= 100 ? 0 : max(1, Int(((100 - min(max(used, 0), 100)) / 10).rounded()))
-        if level > 0, !(low && (frame / 4) % 2 == 0) {               // the last of it flickers
+        if level > 0 {
+            let water = low ? faded(0.3 + 0.7 * pulse(0.7)) : self    // the last of it pulses
             for row in (y + 11 - level)...(y + 10) {                  // narrower at the rounded top and bottom
                 let narrow = row == y + 1 || row == y + 10
-                px(x + (narrow ? 2 : 1), row, narrow ? 6 : 8, 1, 1)
+                water.px(x + (narrow ? 2 : 1), row, narrow ? 6 : 8, 1, 1)
             }
         }
         px(x, y + 4, 10, 1, 0); px(x, y + 8, 10, 1, 0)               // hoops
@@ -399,6 +545,10 @@ struct DeckPainter {
             let inset = y >= bottom + 2 ? 3 : 0
             outline.addRect(pixelRect(e.l - 2 + inset, y, e.r - e.l + 4 - inset * 2, 1))
         }
+        // A soft shadow on the water, so the ship sits on the sea rather than in it.
+        var shadow = ctx
+        shadow.translateBy(x: 3 * s, y: 4 * s)
+        shadow.fill(outline, with: .color(pal[0].opacity(0.22)))
         ctx.fill(outline, with: .color(pal[0]))
         var rails = Path(), boards = Path(), seams = Path()
         for y in top..<bottom {
@@ -432,8 +582,8 @@ struct DeckPainter {
         let mid = (top + bottom) / 2
         sprite(Self.wheelRows, layout.hullL + 9, mid - 6)
         if helmHovered {
-            let bob = (frame / 3) % 2, x = layout.hullL + 12, y = mid - 13 + bob
-            px(x, y, 7, 1, 0); px(x + 1, y + 1, 5, 1, 0); px(x + 2, y + 2, 3, 1, 0); px(x + 3, y + 3, 1, 1, 0)
+            let (p, x, y) = at(Double(layout.hullL + 12), Double(mid - 13) + pulse(0.9) * 1.2)
+            p.px(x, y, 7, 1, 0); p.px(x + 1, y + 1, 5, 1, 0); p.px(x + 2, y + 2, 3, 1, 0); p.px(x + 3, y + 3, 1, 1, 0)
         }
         for (i, used) in rations.prefix(3).enumerated() {
             let place = [(6, -14), (6, 2), (19, -6)][i]
@@ -469,24 +619,24 @@ struct DeckPainter {
     ]
 
     private func cat(meow: Bool, keeping watch: String? = nil) {
-        guard let place = layout.cat(at: t, keeping: watch) else { return }
-        let x = place.x, y = place.y
+        guard let place = layout.cat(at: glide, keeping: watch) else { return }
+        let (p, x, y) = at(place.x, Double(place.y))
         if place.walking {
-            sprite(Self.catRows, x, y, flipped: !place.facingRight)
+            p.sprite(Self.catRows, x, y, flipped: !place.facingRight)
             let step = (frame / 2) % 2
-            px(x + 2 + step, y + 6, 1, 1, 0); px(x + 4 - step, y + 6, 1, 1, 0)
-            px(x + 8 + step, y + 6, 1, 1, 0); px(x + 10 - step, y + 6, 1, 1, 0)
+            p.px(x + 2 + step, y + 6, 1, 1, 0); p.px(x + 4 - step, y + 6, 1, 1, 0)
+            p.px(x + 8 + step, y + 6, 1, 1, 0); p.px(x + 10 - step, y + 6, 1, 1, 0)
         } else {
-            sprite(Self.catSitting, x, y - 1, flipped: !place.facingRight)
+            p.sprite(Self.catSitting, x, y - 1, flipped: !place.facingRight)
             let flick = (frame / 4) % 2
-            px(place.facingRight ? x - 1 - flick : x + 8 + flick, y + 5 - flick, 1, 1, 0)   // tail
+            p.px(place.facingRight ? x - 1 - flick : x + 8 + flick, y + 5 - flick, 1, 1, 0)   // tail
         }
         if meow {
-            let bx = x, by = y - 14
-            px(bx + 1, by, 10, 1, 0); px(bx, by + 1, 12, 8, 0); px(bx + 1, by + 9, 10, 1, 0)
-            px(bx + 1, by + 1, 10, 8, 3); px(bx + 4, by + 10, 3, 1, 0); px(bx + 5, by + 11, 1, 1, 0)
-            px(bx + 3, by + 3, 2, 2, 0); px(bx + 7, by + 3, 2, 2, 0); px(bx + 3, by + 4, 6, 2, 0)
-            px(bx + 4, by + 6, 4, 1, 0); px(bx + 5, by + 7, 2, 1, 0)                         // a heart
+            let (b, bx, by) = p.at(Double(x), Double(y - 14) + swing(0.4) * 0.6)
+            b.px(bx + 1, by, 10, 1, 0); b.px(bx, by + 1, 12, 8, 0); b.px(bx + 1, by + 9, 10, 1, 0)
+            b.px(bx + 1, by + 1, 10, 8, 3); b.px(bx + 4, by + 10, 3, 1, 0); b.px(bx + 5, by + 11, 1, 1, 0)
+            b.px(bx + 3, by + 3, 2, 2, 0); b.px(bx + 7, by + 3, 2, 2, 0); b.px(bx + 3, by + 4, 6, 2, 0)
+            b.px(bx + 4, by + 6, 4, 1, 0); b.px(bx + 5, by + 7, 2, 1, 0)                     // a heart
         }
     }
 
@@ -585,10 +735,10 @@ struct DeckPainter {
 
     /// A sealed report left on the desk: this one finished a turn you have not read.
     private func letter(_ x: Int, _ y: Int) {
-        let lift = (frame / 6) % 2
-        outlined(x, y - lift, 11, 8, fill: 3)
-        for (dx, dy) in [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 4), (7, 3), (8, 2), (9, 1)] { px(x + dx, y - lift + dy, 1, 1, 0) }
-        px(x + 4, y - lift + 4, 3, 2, 0)                             // the seal
+        let (p, lx, ly) = at(Double(x), Double(y) - pulse(0.5) * 1.3)
+        p.outlined(lx, ly, 11, 8, fill: 3)
+        for (dx, dy) in [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 4), (7, 3), (8, 2), (9, 1)] { p.px(lx + dx, ly + dy, 1, 1, 0) }
+        p.px(lx + 4, ly + 4, 3, 2, 0)                                // the seal
     }
 
     private func desk(_ x: Int, _ y: Int, working: Bool, open: Bool) {
@@ -607,7 +757,13 @@ struct DeckPainter {
         // Mug, steaming while there is work on.
         outlined(x + 23, y + 2, 4, 4, fill: 3)
         px(x + 27, y + 3, 1, 2, 0)
-        if working { px(x + 24 + (frame / 3) % 2, y - 1 - (frame / 3) % 2, 1, 1, 1) }
+        if working {
+            for wisp in 0..<2 {                                      // steam rises and thins out
+                let rise = (glide * 0.5 + Double(wisp) / 2).truncatingRemainder(dividingBy: 1)
+                let (p, sx, sy) = at(Double(x + 24) + swing(0.6, Double(wisp) / 2) * 0.8, Double(y - 1) - rise * 5)
+                p.faded(sin(.pi * rise) * 0.9).px(sx, sy, 1, 1, 1)
+            }
+        }
         if working {
             let tap = (frame / 2) % 2
             outlined(x + 5, y + 4 - tap, 4, 4, fill: 2)
@@ -622,9 +778,8 @@ struct DeckPainter {
         case tool(String?)
     }
 
-    private func bubble(_ x: Int, _ y: Int, _ kind: Bubble) {
-        var flash = false
-        if case .alert = kind { flash = (frame / 4) % 2 == 0 }
+    private func bubble(_ x: Int, _ y: Int, _ kind: Bubble, inverted: Bool = false) {
+        let flash = inverted
         px(x + 1, y, 10, 1, 0); px(x, y + 1, 12, 8, 0); px(x + 1, y + 9, 10, 1, 0)
         px(x + 1, y + 1, 10, 8, flash ? 0 : 3)
         px(x + 4, y + 10, 3, 1, 0); px(x + 5, y + 11, 1, 1, 0)
@@ -666,8 +821,9 @@ struct DeckPainter {
         let count = fraction < 0.02 ? 0 : min(5, Int((fraction * 5).rounded(.up)))
         for i in 0..<count {
             let x = deskX - 21 + (i % 2) * 9, y = deskY + 7 - (i / 2) * 7
-            let hot = fraction >= 0.8 && i == count - 1 && (frame / 4) % 2 == 0
-            outlined(x, y, 9, 8, fill: hot ? 3 : 2)
+            outlined(x, y, 9, 8, fill: 2)
+            // Nearly out of room: the top crate glows.
+            if fraction >= 0.8, i == count - 1 { faded(pulse(0.8)).px(x + 1, y + 1, 7, 6, 3) }
             px(x + 1, y + 3, 7, 1, 1); px(x + 4, y + 1, 1, 6, 1)
         }
     }
@@ -676,13 +832,13 @@ struct DeckPainter {
         let n = min(count, 6)
         guard n > 0 else { return }
         for g in 0..<n {
-            let angle = t * 1.1 + Double(g) * 2 * .pi / Double(n) + Double(seed % 7)
-            let x = cell.x + cell.w / 2 - 2 + Int(cos(angle) * Double(cell.w / 2 - 10))
-            let y = cell.y + 18 + Int(sin(angle) * 11)
+            let angle = glide * 1.1 + Double(g) * 2 * .pi / Double(n) + Double(seed % 7)
+            let (p, x, y) = at(Double(cell.x + cell.w / 2 - 2) + cos(angle) * Double(cell.w / 2 - 10),
+                               Double(cell.y + 18) + sin(angle) * 11 + swing(0.5, Double(g) / 6) * 0.8)
             if (frame + g) % 4 < 2 {
-                px(x, y, 1, 1, 0); px(x + 4, y, 1, 1, 0); px(x + 1, y + 1, 3, 1, 0); px(x + 2, y + 2, 1, 1, 1)
+                p.px(x, y, 1, 1, 0); p.px(x + 4, y, 1, 1, 0); p.px(x + 1, y + 1, 3, 1, 0); p.px(x + 2, y + 2, 1, 1, 1)
             } else {
-                px(x, y + 1, 5, 1, 0); px(x + 2, y + 2, 1, 1, 1)
+                p.px(x, y + 1, 5, 1, 0); p.px(x + 2, y + 2, 1, 1, 1)
             }
         }
     }
@@ -690,6 +846,7 @@ struct DeckPainter {
     private func station(_ session: AgentSession, _ cell: DeckLayout.Cell, selected: Bool, hovered: Bool, lifted: Bool,
                          unread: Bool = false, now: Date) {
         let seed = Self.hash(session.sessionId)
+        let own = Double(seed % 100) / 100                             // so the crew do not all move in step
         let deskX = cell.deskX, deskY = cell.deskY
         let state = session.state
         let idleFor = now.timeIntervalSince(session.statusUpdatedAt)
@@ -704,51 +861,63 @@ struct DeckPainter {
         cargo(session, deskX: deskX, deskY: deskY)
         if session.remoteControlOn {                                   // signal lamp: Remote Control is on
             px(deskX + 1, deskY - 7, 1, 7, 0)
-            px(deskX, deskY - 9, 3, 2, frame % 8 < 4 ? 0 : 2)
+            px(deskX, deskY - 9, 3, 2, 2)
+            faded(pulse(0.6)).px(deskX, deskY - 9, 3, 2, 0)
         }
 
-        var headX = deskX + 8, headY = deskY - 12
+        // Where the head is, between pixels. The crew member and their bubble are drawn there.
+        var headX = Double(deskX + 8), headY = Double(deskY - 12)
         switch state {
         case .working:
-            headY += (frame / 4) % 2
-            if !lifted { crew(session, x: headX, y: headY, eyesClosed: (frame + seed) % 40 < 2, waving: false) }
+            headY += pulse(0.9, own) * 0.9                              // leaning into the keys
+            if !lifted {
+                let (p, x, y) = at(headX, headY)
+                p.crew(session, x: x, y: y, eyesClosed: (frame + seed) % 40 < 2, waving: false)
+            }
             desk(deskX, deskY, working: !lifted, open: true)
             if !lifted {
                 // What it is doing this moment: writing a reply, using a tool, or still thinking.
                 let last = session.info.feed.last { $0.kind != .note }
-                bubble(headX + 1, headY - 14, last?.kind == .assistant ? .writing : .tool(last?.kind == .tool ? last?.title : nil))
+                let (b, x, y) = at(headX + 1, headY - 14 + swing(0.3, own) * 0.5)
+                b.bubble(x, y, last?.kind == .assistant ? .writing : .tool(last?.kind == .tool ? last?.title : nil))
             }
         case .needsYou:
             desk(deskX, deskY, working: false, open: true)
-            headX = deskX + 33
-            headY = deskY - 6 - ((frame / 2) % 2) * 2
+            headX = Double(deskX + 33)
+            headY = Double(deskY - 6) - abs(swing(0.9, own)) * 2.4       // hopping for attention
             if !lifted {
-                crew(session, x: headX, y: headY, eyesClosed: false, waving: true)
-                bubble(headX + 1, headY - 14, .alert)
+                let (p, x, y) = at(headX, headY)
+                p.crew(session, x: x, y: y, eyesClosed: false, waving: true)
+                let (b, bx, by) = at(headX + 1, headY - 14)
+                b.bubble(bx, by, .alert)
+                b.faded(pulse(1.1)).bubble(bx, by, .alert, inverted: true)
             }
         default:
             let asleep = idleFor > 600
             let fresh = state == .idle && idleFor < 12                 // just finished a turn
             desk(deskX, deskY, working: false, open: false)
             if unread { letter(deskX + 1, deskY - 5) }
-            headX = deskX + 33
+            headX = Double(deskX + 33)
             var walking = false
             if !asleep, !fresh {
                 // A short stroll beside the desk: out, pause, back, pause.
-                let reach = Double(max(0, min(10, cell.x + cell.w - headX - 15)))
-                let c = (t + Double(seed % 16)).truncatingRemainder(dividingBy: 11)
-                if c < 2 { headX += Int(c / 2 * reach); walking = reach > 0 }
-                else if c < 5 { headX += Int(reach) }
-                else if c < 7 { headX += Int((7 - c) / 2 * reach); walking = reach > 0 }
+                let reach = Double(max(0, min(10, cell.x + cell.w - Int(headX) - 15)))
+                let c = still ? 3 : (t + Double(seed % 16)).truncatingRemainder(dividingBy: 11)
+                if c < 2 { headX += c / 2 * reach; walking = reach > 0 }
+                else if c < 5 { headX += reach }
+                else if c < 7 { headX += (7 - c) / 2 * reach; walking = reach > 0 }
             }
-            headY = deskY - 6 - (fresh ? ((frame / 2) % 2) * 2 : 0)
+            headY = Double(deskY - 6) - (fresh ? abs(swing(1, own)) * 2 : 0)
             if !lifted {
-                crew(session, x: headX, y: headY, eyesClosed: asleep || (frame + seed) % 40 < 2, waving: false, walking: walking)
-                if fresh { bubble(headX + 1, headY - 14, .done) }
+                let (p, x, y) = at(headX, headY)
+                p.crew(session, x: x, y: y, eyesClosed: asleep || (frame + seed) % 40 < 2, waving: false, walking: walking)
+                if fresh { p.bubble(x + 1, y - 14, .done) }
                 if asleep {
-                    for i in 0..<3 {
-                        let zx = headX + 13 + i * 4, zy = headY - 2 - i * 5 - (frame / 4) % 3
-                        px(zx, zy, 3, 1, 0); px(zx + 1, zy + 1, 1, 1, 0); px(zx, zy + 2, 3, 1, 0)
+                    for i in 0..<3 {                                   // each Z drifts up and away, fading as it goes
+                        let rise = (glide * 0.28 + Double(i) / 3 + 0.17).truncatingRemainder(dividingBy: 1)
+                        let (z, zx, zy) = at(headX + 13 + rise * 9 + swing(0.5, Double(i) / 3) * 0.8, headY - 2 - rise * 15)
+                        let ink = z.faded(sin(.pi * rise))
+                        ink.px(zx, zy, 3, 1, 0); ink.px(zx + 1, zy + 1, 1, 1, 0); ink.px(zx, zy + 2, 3, 1, 0)
                     }
                 }
             }
@@ -756,8 +925,8 @@ struct DeckPainter {
         gulls(session.runningSubagents, cell, seed: seed)
 
         if (selected || hovered) && !lifted {
-            let bob = (frame / 3) % 2, x = headX + 3, y = headY - 22 + bob
-            px(x, y, 7, 1, 0); px(x + 1, y + 1, 5, 1, 0); px(x + 2, y + 2, 3, 1, 0); px(x + 3, y + 3, 1, 1, 0)
+            let (p, x, y) = at(headX + 3, headY - 22 + pulse(0.9) * 1.2)
+            p.px(x, y, 7, 1, 0); p.px(x + 1, y + 1, 5, 1, 0); p.px(x + 2, y + 2, 3, 1, 0); p.px(x + 3, y + 3, 1, 1, 0)
         }
 
         // Labels are real text so names stay readable at any size.

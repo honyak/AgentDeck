@@ -119,24 +119,33 @@ enum Main {
             let size = CGSize(width: dims.first ?? 900, height: dims.last ?? 600)
             let allSessions = args.contains("--demo") ? DeckDemo.sessions : SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan()
             let sessions = DeckCrew.sessions(allSessions, size: size)
+            // `--frames 90` writes out-000.png … one sixtieth of a second apart, to check motion.
+            let frames = max(1, Int(value("--frames") ?? "1") ?? 1)
+            let start = Date()
             MainActor.assumeIsolated {
                 let motion = DeckMotion()
                 motion.phase = 37
-                let view = DeckCanvas(sessions: sessions, layout: DeckLayout(size: size, ids: sessions.map(\.id)),
-                                      palette: DeckPalette.named(value("--palette") ?? "classic"), date: Date(), motion: motion,
-                                      selected: sessions.first?.id, hovered: nil, storm: Double(value("--storm") ?? "0") ?? 0, meow: true,
-                                      pace: sessions.reduce(0) { $0 + ($1.usage.perMinuteOutput.suffix(2).first ?? 0) },
-                                      rations: args.contains("--demo") ? [22, 64, 91] : [],
-                                      unread: args.contains("--demo") ? Set(sessions.filter { $0.name == "Port the parser" }.map(\.id)) : [])
-                    .frame(width: size.width, height: size.height)
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = 2
-                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                    try? png.write(to: URL(fileURLWithPath: args[i + 1]))
-                    print("wrote \(args[i + 1])")
-                } else {
-                    print("failed to render")
+                for frame in 0..<frames {
+                    let view = DeckCanvas(sessions: sessions, layout: DeckLayout(size: size, ids: sessions.map(\.id)),
+                                          palette: DeckPalette.named(value("--palette") ?? "classic"),
+                                          date: start.addingTimeInterval(Double(frame) / 60), motion: motion,
+                                          selected: sessions.first?.id, hovered: nil, storm: Double(value("--storm") ?? "0") ?? 0, meow: true,
+                                          pace: sessions.reduce(0) { $0 + ($1.usage.perMinuteOutput.suffix(2).first ?? 0) },
+                                          rations: args.contains("--demo") ? [22, 64, 91] : [],
+                                          unread: args.contains("--demo") ? Set(sessions.filter { $0.name == "Port the parser" }.map(\.id)) : [])
+                        .frame(width: size.width, height: size.height)
+                    let renderer = ImageRenderer(content: view)
+                    renderer.scale = 2
+                    let out = URL(fileURLWithPath: args[i + 1])
+                    let path = frames == 1 ? out.path
+                        : out.deletingPathExtension().path + String(format: "-%03d.png", frame)
+                    if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: path))
+                        if frame == frames - 1 { print("wrote \(path)") }
+                    } else {
+                        print("failed to render")
+                    }
                 }
             }
             return
@@ -156,6 +165,13 @@ struct AgentDeckApp: App {
                 .onAppear { store.start() }
         }
         .defaultSize(width: 1180, height: 760)
+        .commands {
+            // The footer icon goes away with the sidebar; this does not.
+            CommandGroup(after: .sidebar) {
+                Toggle("Privacy Mode", isOn: $store.privacyMode)
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+            }
+        }
 
         MenuBarExtra {
             MenuBarContent()

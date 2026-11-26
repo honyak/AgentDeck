@@ -78,12 +78,6 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItem {
-                Toggle(isOn: $store.privacyMode) {
-                    Label("Privacy Mode", systemImage: store.privacyMode ? "eye.slash.fill" : "eye.slash")
-                }
-                .help("Hide chat titles, messages and folders so you can share a screenshot")
-            }
-            ToolbarItem {
                 Menu {
                     Button("Compact Idle Claude Agents") { store.compactIdle() }
                     Menu("Set Model for All Claude Agents") {
@@ -148,19 +142,47 @@ struct ContentView: View {
                 .background(.orange.opacity(0.12))
             }
             Divider()
-            HStack {
-                Text("\(store.workingCount) working · \(store.sessions.count) terminals")
+            VStack(spacing: 4) {
+                HStack {
+                    Text("\(store.workingCount) working · \(store.sessions.count) terminals")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Toggle("Notify when done", isOn: $store.notifyWhenDone)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                        .fixedSize()
+                }
+                // The quiet line: which build is running, and the rarely used Privacy Mode.
+                HStack {
+                    // Anything but a clean build of main is called out.
+                    Text("v\(BuildInfo.short)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(BuildInfo.isUnreleased ? AnyShapeStyle(Palette.orange) : AnyShapeStyle(.tertiary))
+                        .lineLimit(1)
+                        .help(BuildInfo.full + (BuildInfo.isUnreleased ? "\nNot a clean build of main." : ""))
+                    Spacer()
+                    // While it is on it says so, since every title and message on screen is hidden.
+                    Button {
+                        store.privacyMode.toggle()
+                    } label: {
+                        if store.privacyMode {
+                            Label("Privacy on", systemImage: "eye.slash.fill").foregroundStyle(Palette.orange)
+                        } else {
+                            Image(systemName: "eye.slash").foregroundStyle(.tertiary)
+                                .frame(minWidth: 22, minHeight: 16)
+                                .contentShape(Rectangle())
+                        }
+                    }
+                    .buttonStyle(.plain)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                // Which build is running. Anything but a clean build of main is called out.
-                Text("v\(BuildInfo.short)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(BuildInfo.isUnreleased ? AnyShapeStyle(Palette.orange) : AnyShapeStyle(.tertiary))
-                    .help(BuildInfo.full + (BuildInfo.isUnreleased ? "\nNot a clean build of main." : ""))
-                Spacer()
-                Toggle("Notify when done", isOn: $store.notifyWhenDone)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
+                    .help(store.privacyMode ? "Privacy Mode is on: titles, messages and folders are hidden. Click to show them."
+                                            : "Privacy Mode: hide chat titles, messages and folders")
+                    .accessibilityLabel("Privacy Mode")
+                    .accessibilityValue(store.privacyMode ? "On" : "Off")
+                    .accessibilityAddTraits(.isToggle)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)

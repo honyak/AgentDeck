@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.8.0
+
+- The Deck is drawn every frame, with smoother sea, weather and motion. Reduce Motion holds it still.
+- Privacy Mode moves to the sidebar footer and the View menu (⇧⌘P).
+
 ## 0.7.0
 
 - Codex sessions, Chat History with resume, a Subagents tab, and Markdown replies.

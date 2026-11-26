@@ -1,0 +1,214 @@
+import SwiftUI
+import AppKit
+
+@main
+enum Main {
+    static func main() {
+        // `AgentDeck --version` says which build this is.
+        if CommandLine.arguments.contains("--version") {
+            print(BuildInfo.full)
+            return
+        }
+        // Local-only diagnostics never start the UI or contact a usage endpoint.
+        if CommandLine.arguments.contains("--check-sessions") {
+            let sessions = SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan()
+            for provider in AgentProvider.allCases {
+                let group = sessions.filter { $0.provider == provider }
+                print("\(provider.title): \(group.count) chats, \(group.filter { $0.state == .working }.count) working, \(group.filter { !$0.info.feed.isEmpty }.count) with activity")
+            }
+            return
+        }
+        // `AgentDeck --dump` prints what the scanner sees and exits. Used to check the data layer.
+        if CommandLine.arguments.contains("--dump") {
+            for s in SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan() {
+                print("""
+                [\(s.provider.title)] \(s.displayTitle)  [\(s.state.label)]  RC \(s.remoteControlOn ? "on" : "off")
+                  pid \(s.pid) · \(s.tty ?? "no tty") · \(s.shortCwd) · v\(s.version)
+                  model \(Format.modelName(s.info.model)) · effort \(s.info.effort ?? "—") · mode \(s.info.permissionMode ?? "—") · context \(Format.tokens(s.info.contextTokens))
+                  tokens out \(Format.tokens(s.usage.combined.output)) · in \(Format.tokens(s.usage.combined.input)) · cache read \(Format.tokens(s.usage.combined.cacheRead)) · cache write \(Format.tokens(s.usage.combined.cacheWrite)) · \(s.usage.combined.messages) replies · out last hour \(Format.tokens(s.usage.outputLastHour)) · subagent total \(Format.tokens(s.usage.subagents.total))
+                  tools \(s.usage.tools.prefix(4).map { "\($0.name) \($0.count)" }.joined(separator: ", "))
+                  subagents \(s.runningSubagents) running / \(s.subagents.count) listed · feed \(s.info.feed.count) items
+                  now: \(String((s.info.currentActivity ?? "—").prefix(110)))
+                  open question: \(s.info.question.map { "\($0.items.count) part(s), \($0.items.first?.options.count ?? 0) options, answerable here: \($0.answerableHere)" } ?? "none")
+
+                """)
+            }
+            return
+        }
+        // `AgentDeck --send /dev/ttysNNN "text"` exercises the same iTerm path the buttons use.
+        if let i = CommandLine.arguments.firstIndex(of: "--send"), CommandLine.arguments.count > i + 2 {
+            do {
+                try TerminalControl.send(tty: CommandLine.arguments[i + 1], text: CommandLine.arguments[i + 2])
+                print("sent")
+            } catch {
+                print("failed: \(error.localizedDescription)")
+            }
+            return
+        }
+        // `AgentDeck --write-usage-script` writes ~/.agentdeck/statusline.sh without touching
+        // Claude's settings, so the script can be tested on its own.
+        if CommandLine.arguments.contains("--write-usage-script") {
+            do {
+                try UsageHook.writeScript()
+                print("wrote \(UsageHook.scriptPath) · settings: \(UsageHook.state)")
+            } catch {
+                print("failed: \(error.localizedDescription)")
+            }
+            return
+        }
+        // `AgentDeck --parse-usage < response.json` checks the usage parser against a saved response.
+        if CommandLine.arguments.contains("--parse-usage") {
+            do {
+                let report = try PlanLimitsFetcher.parse(FileHandle.standardInput.readDataToEndOfFile())
+                for l in report.limits {
+                    print("\(l.title): \(Int(l.percent))% · resets \(l.resetsAt.map { $0.formatted() } ?? "unknown")")
+                }
+                print(report.breakdown.map { "\($0.name) \(Int($0.percentOfLimit))%" }.joined(separator: " · "))
+            } catch {
+                print("failed: \(error.localizedDescription)")
+            }
+            return
+        }
+        // `AgentDeck --launch-test <folder>` opens a blank session through the launcher's own path.
+        if let i = CommandLine.arguments.firstIndex(of: "--launch-test"), CommandLine.arguments.count > i + 1 {
+            do {
+                let tty = try TerminalControl.launch(directory: CommandLine.arguments[i + 1], prompt: "", model: nil, effort: nil,
+                                                     permissionMode: nil, name: "agentdeck-launch-test")
+                print("launched on \(tty)")
+                for attempt in 1...15 {
+                    Thread.sleep(forTimeInterval: 1)
+                    if try TerminalControl.answerTrustPrompt(tty: tty) {
+                        print("trust prompt answered after \(attempt)s")
+                        break
+                    }
+                }
+            } catch {
+                print("failed: \(error.localizedDescription)")
+            }
+            return
+        }
+        // `AgentDeck --render-chat out.png [--palette harbor] [--size 440x900]` draws the Deck's conversation
+        // for a made-up session, to check how replies are formatted.
+        if let i = CommandLine.arguments.firstIndex(of: "--render-chat"), CommandLine.arguments.count > i + 1 {
+            let args = CommandLine.arguments
+            func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+            let dims = (value("--size") ?? "440x900").split(separator: "x").compactMap { Double($0) }
+            let pal = DeckPalette.named(value("--palette") ?? "classic")
+            MainActor.assumeIsolated {
+                let view = DeckTranscript(session: DeckDemo.sessions[args.contains("--idle") ? 1 : 0], pal: pal)
+                    .modifier(DeckFrame(pal: pal))
+                    .frame(width: dims.first ?? 440, height: dims.last ?? 900)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: args[i + 1]))
+                    print("wrote \(args[i + 1])")
+                } else {
+                    print("failed to render")
+                }
+            }
+            return
+        }
+                // `AgentDeck --render-deck out.png [--demo] [--palette harbor] [--size 900x600] [--storm 0.7]` draws The Deck
+        // to a file without opening a window.
+        if let i = CommandLine.arguments.firstIndex(of: "--render-deck"), CommandLine.arguments.count > i + 1 {
+            let args = CommandLine.arguments
+            func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+            let dims = (value("--size") ?? "900x600").split(separator: "x").compactMap { Double($0) }
+            let size = CGSize(width: dims.first ?? 900, height: dims.last ?? 600)
+            let allSessions = args.contains("--demo") ? DeckDemo.sessions : SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan()
+            let sessions = DeckCrew.sessions(allSessions, size: size)
+            MainActor.assumeIsolated {
+                let motion = DeckMotion()
+                motion.phase = 37
+                let view = DeckCanvas(sessions: sessions, layout: DeckLayout(size: size, ids: sessions.map(\.id)),
+                                      palette: DeckPalette.named(value("--palette") ?? "classic"), date: Date(), motion: motion,
+                                      selected: sessions.first?.id, hovered: nil, storm: Double(value("--storm") ?? "0") ?? 0, meow: true,
+                                      pace: sessions.reduce(0) { $0 + ($1.usage.perMinuteOutput.suffix(2).first ?? 0) },
+                                      rations: args.contains("--demo") ? [22, 64, 91] : [],
+                                      unread: args.contains("--demo") ? Set(sessions.filter { $0.name == "Port the parser" }.map(\.id)) : [])
+                    .frame(width: size.width, height: size.height)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: args[i + 1]))
+                    print("wrote \(args[i + 1])")
+                } else {
+                    print("failed to render")
+                }
+            }
+            return
+        }
+        AgentDeckApp.main()
+    }
+}
+
+struct AgentDeckApp: App {
+    @State private var store = SessionStore()
+
+    var body: some Scene {
+        Window("AgentDeck", id: "main") {
+            ContentView()
+                .environment(store)
+                .frame(minWidth: 900, minHeight: 560)
+                .onAppear { store.start() }
+        }
+        .defaultSize(width: 1180, height: 760)
+
+        MenuBarExtra {
+            MenuBarContent()
+                .environment(store)
+        } label: {
+            Label("\(store.workingCount)/\(store.sessions.count)" + (store.planLimits?.limits.first.map { " · Claude \(Int($0.percent))%" }
+                    ?? store.planUsage?.fiveHour.map { " · Claude \(Int($0.usedPercent))%" } ?? ""),
+                  systemImage: "square.stack.3d.up")
+                .labelStyle(.titleAndIcon)
+                .onAppear { store.start() }
+        }
+    }
+}
+
+struct MenuBarContent: View {
+    @Environment(SessionStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if let report = store.planLimits, !report.limits.isEmpty {
+            ForEach(report.limits) { limit in
+                Text("Claude · \(limit.title): \(Int(limit.percent))% used" + (limit.resetsAt.map { ", resets in \(Format.countdown(to: $0))" } ?? ""))
+            }
+            Divider()
+        } else if let plan = store.planUsage {
+            if let w = plan.fiveHour { Text("Claude · 5-hour limit: \(Int(w.usedPercent))% used, resets in \(Format.countdown(to: w.resetsAt))") }
+            if let w = plan.sevenDay { Text("Claude · Weekly limit: \(Int(w.usedPercent))% used, resets in \(Format.countdown(to: w.resetsAt))") }
+            Divider()
+        }
+        if let plan = store.codexPlanUsage {
+            if let w = plan.fiveHour { Text("Codex · 5-hour limit: \(Int(w.usedPercent))% used, resets in \(Format.countdown(to: w.resetsAt))") }
+            if let w = plan.sevenDay { Text("Codex · Weekly limit: \(Int(w.usedPercent))% used, resets in \(Format.countdown(to: w.resetsAt))") }
+            Divider()
+        }
+        if store.sessions.isEmpty {
+            Text("No live terminal sessions")
+        }
+        ForEach(AgentProvider.allCases) { provider in
+            Section(provider.title) {
+                let group = store.sessions(for: provider)
+                if group.isEmpty { Text("No \(provider.title) chats") }
+                ForEach(group) { s in
+                    Button("\(s.state.label) · \(s.displayTitle) · \(Format.modelName(s.info.model))") {
+                        store.focus(s)
+                    }
+                }
+            }
+        }
+        Divider()
+        Button("Open AgentDeck") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        Button("Quit") { NSApp.terminate(nil) }
+    }
+}

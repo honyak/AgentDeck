@@ -1,0 +1,255 @@
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(SessionStore.self) private var store
+    @State private var showLaunch = CommandLine.arguments.contains("--new")
+
+    var body: some View {
+        @Bindable var store = store
+        NavigationSplitView {
+            List(selection: $store.selection) {
+                Label("Overview", systemImage: "square.grid.2x2")
+                    .font(.headline)
+                    .padding(.vertical, 4)
+                    .tag(SessionStore.overview)
+                Label("The Deck", systemImage: "sailboat")
+                    .font(.headline)
+                    .padding(.vertical, 4)
+                    .tag(SessionStore.deck)
+                Label("Chat History", systemImage: "clock.arrow.circlepath")
+                    .font(.headline)
+                    .padding(.vertical, 4)
+                    .tag(SessionStore.history)
+                ForEach(AgentProvider.allCases) { provider in
+                    Section {
+                        let sessions = store.sessions(for: provider)
+                        ForEach(sessions) { session in
+                            AgentRow(session: session, pendingModel: store.pendingModel[session.id])
+                                .tag(session.id)
+                                .acceptsSessionDrops(for: session, selectOnDrop: true)
+                                .contextMenu { AgentActions(session: session) }
+                        }
+                        .onMove { store.move(fromOffsets: $0, toOffset: $1, provider: provider) }
+                        if sessions.isEmpty {
+                            Text("No live \(provider.title) terminals")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 4)
+                        }
+                    } header: {
+                        HStack {
+                            Text("\(provider.title) terminals").foregroundStyle(provider.labelColor)
+                            Spacer()
+                            Text("\(store.sessions(for: provider).count)").monospacedDigit()
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 300, ideal: 350, max: 460)
+            .safeAreaInset(edge: .bottom) { summaryBar }
+        } detail: {
+            if store.selection == SessionStore.deck {
+                DeckView()
+            } else if store.selection == SessionStore.history {
+                HistoryView()
+            } else if let session = store.selected {
+                AgentDetailView(session: session)
+            } else {
+                DashboardView()
+            }
+        }
+        .confirmationDialog(confirmTitle, isPresented: confirmBinding, presenting: store.confirmation) { request in
+            switch request.kind {
+            case .clear:
+                Button(request.session.provider == .codex ? "New Conversation" : "Clear Conversation", role: .destructive) { store.clear(request.session) }
+            case .stop:
+                Button("Stop Agent", role: .destructive) { store.stop(request.session) }
+            }
+        } message: { request in
+            switch request.kind {
+            case .clear:
+                Text(request.session.provider == .codex
+                     ? "Starts a new Codex conversation in this terminal. The current conversation stays in Chat History and can be resumed later."
+                     : "Sends /clear. The agent forgets this conversation and starts fresh; the old one stays available through claude --resume.")
+            case .stop:
+                Text("Ends this \(request.session.provider.title) process (pid \(String(request.session.pid))). The conversation is kept in Chat History and can be resumed later.")
+            }
+        }
+        .toolbar {
+            ToolbarItem {
+                Toggle(isOn: $store.privacyMode) {
+                    Label("Privacy Mode", systemImage: store.privacyMode ? "eye.slash.fill" : "eye.slash")
+                }
+                .help("Hide chat titles, messages and folders so you can share a screenshot")
+            }
+            ToolbarItem {
+                Menu {
+                    Button("Compact Idle Claude Agents") { store.compactIdle() }
+                    Menu("Set Model for All Claude Agents") {
+                        ForEach(Choices.models, id: \.self) { alias in
+                            Button(alias.capitalized) { store.setModelForAll(alias) }
+                        }
+                    }
+                    Menu("Set Effort for All Claude Agents") {
+                        ForEach(Choices.efforts, id: \.self) { level in
+                            Button(level) { store.setEffortForAll(level) }
+                        }
+                    }
+                } label: {
+                    Label("Claude Actions", systemImage: "square.stack.3d.up")
+                }
+                .help("Claude terminal commands. Message either provider from its conversation view.")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showLaunch = true
+                } label: {
+                    Label("New Claude Agents", systemImage: "plus")
+                }
+                .keyboardShortcut("n")
+                .help("Launch one or more Claude agents")
+            }
+        }
+        .sheet(isPresented: $showLaunch) {
+            LaunchSheet()
+        }
+        .sheet(item: $store.editRequest) { request in
+            EditAgentSheet(request: request)
+        }
+    }
+
+    private var confirmTitle: String {
+        guard let request = store.confirmation else { return "" }
+        if request.kind == .clear, request.session.provider == .codex { return "Start a new Codex conversation?" }
+        return (request.kind == .clear ? "Clear " : "Stop ") + request.session.displayTitle + "?"
+    }
+
+    private var confirmBinding: Binding<Bool> {
+        Binding(get: { store.confirmation != nil }, set: { if !$0 { store.confirmation = nil } })
+    }
+
+    private var summaryBar: some View {
+        @Bindable var store = store
+        return VStack(spacing: 0) {
+            if let error = store.errorMessage {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(error).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button {
+                        store.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(8)
+                .background(.orange.opacity(0.12))
+            }
+            Divider()
+            HStack {
+                Text("\(store.workingCount) working · \(store.sessions.count) terminals")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                // Which build is running. Anything but a clean build of main is called out.
+                Text("v\(BuildInfo.short)")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(BuildInfo.isUnreleased ? AnyShapeStyle(Palette.orange) : AnyShapeStyle(.tertiary))
+                    .help(BuildInfo.full + (BuildInfo.isUnreleased ? "\nNot a clean build of main." : ""))
+                Spacer()
+                Toggle("Notify when done", isOn: $store.notifyWhenDone)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+        }
+        .background(.bar)
+    }
+}
+
+struct StatusDot: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let state: AgentState
+
+    var body: some View {
+        Image(systemName: "circle.fill")
+            .font(.system(size: 9))
+            .foregroundStyle(state.color)
+            .symbolEffect(.pulse, isActive: !reduceMotion && state == .working)
+            .accessibilityHidden(true)
+    }
+}
+
+struct ModelBadge: View {
+    let model: String?
+    var pending: String?
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text(Format.modelName(model))
+            if let pending {
+                Image(systemName: "arrow.right")
+                Text(pending.capitalized)
+            }
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Format.modelColor(pending ?? model).opacity(0.18), in: Capsule())
+        .foregroundStyle(Format.modelColor(pending ?? model))
+    }
+}
+
+struct AgentRow: View {
+    let session: AgentSession
+    let pendingModel: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                StatusDot(state: session.state)
+                Text(session.displayTitle)
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                RemoteControlBadge(session: session, compact: true)
+                ModelBadge(model: session.info.model, pending: pendingModel)
+            }
+            HStack(spacing: 4) {
+                Text(session.state.label)
+                    .foregroundStyle(session.state.color)
+                Text("·")
+                Text(session.statusUpdatedAt, style: .relative)
+                Text("·")
+                Text(session.shortCwd).lineLimit(1).truncationMode(.head)
+                if session.runningSubagents > 0 {
+                    Spacer(minLength: 4)
+                    Label("\(session.runningSubagents)", systemImage: "arrow.triangle.branch")
+                        .help("\(session.runningSubagents) subagents running")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let activity = session.info.currentActivity {
+                Text(activity)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+            }
+            if session.info.contextTokens != nil, session.contextWindow > 0 {
+                HStack(spacing: 6) {
+                    ContextBar(fraction: session.contextFraction)
+                    Text("\(session.contextPercent) context")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            } else if session.info.contextTokens != nil {
+                Text("\(Format.tokens(session.info.contextTokens)) context tokens")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}

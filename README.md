@@ -1,0 +1,139 @@
+# AgentDeck
+
+A native macOS monitor for live Claude Code and Codex terminal sessions, with separate provider sections, activity feeds, usage, and input sent to the attached iTerm tab. The terminal stays in charge. Saved conversations live in a separate Chat History browser and resume in a new terminal tab.
+
+![AgentDeck overview, shown in privacy mode](docs/overview.png)
+
+## What it does
+
+**See**
+
+- Separate **Claude** and **Codex** sections in the sidebar, Overview, and menu bar show live terminal sessions by default, including idle sessions whose terminal process is still running. Desktop-only and saved Codex chats stay out of the live monitor.
+- **Chat History** searches saved conversations by title or folder, with Claude/Codex filters and Recent (last 7 days, up to 500 per provider) or All scopes. Resume opens a new iTerm tab using `claude --resume <id>` or `codex resume <id>`; already-live conversations focus their existing tab.
+- Codex activity includes up to 80 recent feed items plus locally recorded model, context, tokens and plan limits when available.
+- Every running Claude Code session: title, state (working, idle, needs you), time in that state, folder, model, effort, permission mode, and whether Remote Control is on.
+- A live activity feed per agent: prompts, replies rendered as Markdown, and tool calls with failures marked, plus its subagents and their models.
+- Usage per agent: output, input and cache tokens, replies, context window fill, cost at API prices, and cache hit rate.
+- Claude plan limits at the top: 5-hour, weekly across all models, and model caps such as the weekly Fable limit.
+- An Overview with charts: output tokens per minute, output by agent, and a card per agent with a context ring and sparkline.
+- An Environment tab per agent: model and harness, every `CLAUDE.md` / `AGENTS.md` / rules file that applies (with approximate token cost), project memory, MCP servers, hooks, plugins, custom agents, skills and permission rules.
+- A menu bar item with working/total counts and your plan limits.
+- The Deck: a pixel-art ship crewed by a readable active/recent selection of your agents, with All terminals for the full list. Everything drawn stands for something, and KEY in the top bar lists it. Working hands type at their desks under a bubble for what they are doing (a tool, writing a reply, thinking); idle ones stroll, and doze off after ten minutes; anyone who needs you waves under a "!", and the ship's cat sits on the desk of whoever has waited longest. A letter on a desk is a finished turn you have not opened. Crates beside a desk show context used, gulls are running subagents, headwear shows the model (a headset for Codex), the ship's speed and wake follow output tokens a minute, the casks at the bow drain as plan limits are spent, and it rains once one passes 80%. Click a crew member to open a chat panel with the cursor already in the message box: replies are rendered as Markdown (headings, lists, code, tables), each run of tool calls folds into one line with failures marked, and slash commands and compactions read as what they were. Drag a crew member to another desk to reorder; drop files on one to attach; double-click for its terminal; right-click for every action. The ship's wheel opens an all-hands panel. Four screen palettes.
+
+**Do**
+
+Send input and attachments to live terminal sessions for either provider, or use **Show Terminal**. Both providers support rename/icons, compact, new/clear conversation, interrupt and stop. Codex model/effort changes open its native terminal picker; Claude model aliases and Remote Control stay under Claude actions. Saved chats resume in a new terminal tab; AgentDeck does not run a separate conversation engine.
+
+- Send a message, or drag files and images onto an agent to attach them.
+- A Subagents tab per agent: how many helpers are running or finished, and each one's runtime, output tokens, tool calls, context and model. Workflow-launched agents are included.
+- Answer an agent's multiple-choice question by clicking an option.
+- Turn Remote Control on for a chat by clicking its "RC off" badge.
+- Rename a chat (right-click it, or the pencil beside its title). This sends `/rename`, so the iTerm tab and the `/resume` list change too.
+- Give a chat an emoji and put the list in your own order: drag rows in the sidebar, or use Move Up / Move Down. These two live only in AgentDeck.
+- Compact, clear, change model, change effort, interrupt, stop, or jump to the agent's terminal tab.
+- Act on all agents at once: compact idle ones, set model or effort for all.
+- Open new sessions: pick a project folder, preview what it will load, and launch one agent per task with a chosen model, effort and permission mode. The "trust this folder" prompt can be answered for you.
+- Privacy Mode (toolbar) hides chat titles, messages and folders so you can share a screenshot.
+
+## Requirements
+
+- macOS 14 or later, Apple silicon or Intel
+- Xcode command line tools (Swift 5.9+)
+- [Claude Code](https://claude.com/claude-code) and/or Codex CLI with local session data
+- Codex desktop history is also visible in Chat History when its local index is available
+- iTerm2, for the control features. Sessions in other terminals can be watched but not controlled.
+
+## Build and install
+
+```sh
+./build.sh --install   # build, copy to /Applications, launch
+./build.sh --open      # build and run from ./build
+./build.sh --install --local-only  # install and launch without usage endpoint requests
+./build.sh             # build only
+scripts/make-icon.sh   # regenerate Resources/AppIcon.icns
+```
+
+`scripts/setup.sh` turns on the pre-push hook once per clone. `scripts/check.sh` is the gate every push must pass (build, tests, render smoke test), and `scripts/status.sh` shows where things stand: the branch against main, the last check, open pull requests, and whether the installed app matches main.
+
+The app is ad-hoc signed. The first time you use a control, macOS asks whether AgentDeck may control iTerm, and asks again after each rebuild.
+
+## How it works
+
+AgentDeck reads files Claude Code and Codex already write. It does not talk to a model and uses none of your plan.
+
+| What | Where it comes from |
+| --- | --- |
+| Live Codex terminal sessions | Native processes with a real TTY, shown immediately, then matched to exact saved thread IDs through open rollout files or explicit resume arguments |
+| Saved Codex chat titles and folders | Read-only SQLite metadata in `~/.codex/`, loaded on demand |
+| Saved Claude conversations | Main project transcripts and sessions indexes in `~/.claude/projects/`, loaded on demand |
+| Codex model, context, tokens and rate-limit snapshots | Local rollout files in `~/.codex/sessions/`; no OpenAI API requests |
+| Live Claude sessions, state, Remote Control | `~/.claude/sessions/<pid>.json` |
+| Model, effort, activity, tokens | Session transcripts in `~/.claude/projects/`, read from the tail and counted incrementally |
+| Subagents | `<session>/subagents/*.meta.json` |
+| Environment tab | `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json`, `~/.claude.json`, settings files |
+| Context window size, cost, cache hits | A status line script (optional, see below) |
+| Plan limits and model caps | Anthropic's usage endpoint (optional, see below) |
+
+Input works by finding the agent's iTerm tab through the TTY of its `claude` or `codex` process and typing into it with AppleScript. Resume launches the provider's own CLI in a new tab, in the conversation's original folder.
+
+### Optional data sources
+
+The status line script is opt-in. The **Claude plan usage** card controls the existing optional Anthropic usage polling; `--local-only` suppresses all usage endpoint requests for that run. Codex tracking uses local data only.
+
+- **Status line script.** Adds `~/.agentdeck/statusline.sh` and one `statusLine` entry to `~/.claude/settings.json` (a backup is kept as `settings.json.agentdeck-backup`). Claude Code passes it the session's context size, cost and overall limits; the script saves them to `~/.agentdeck/status/` and prints a short line in the terminal. No network calls. To remove it, delete the `statusLine` block from the settings file.
+- **Model caps from Anthropic.** Every five minutes the app reads your Claude Code login token from the keychain (through `/usr/bin/security`) and asks `api.anthropic.com/api/oauth/usage` for your limits, the same request `/usage` makes. This is the only source of model-specific caps. Reading usage is free. The token is used for that one request and never stored or refreshed.
+
+## Files it creates
+
+- `~/.agentdeck/statusline.sh`, `~/.agentdeck/status/`: status line script and its reports
+- `~/.agentdeck/drops/`: images dragged in without a file behind them
+- `~/Library/Application Support/AgentDeck/prompts/`: task prompts for launched sessions
+
+Drops, prompts and stale status reports are deleted once older than Claude Code's `cleanupPeriodDays` setting (default 30 days).
+
+## Command-line checks
+
+The app binary accepts a few flags for testing without the window:
+
+```sh
+AgentDeck --check-sessions            # provider counts and activity health, without chat contents
+AgentDeck --local-only                # open the UI without usage endpoint requests
+AgentDeck --dump                      # print both providers' scanned sessions
+AgentDeck --send /dev/ttys003 "text"  # send text to a session through the same path the UI uses
+AgentDeck --launch-test <folder>      # open a blank session and answer the trust prompt
+AgentDeck --parse-usage < usage.json  # check the plan-limits parser against a saved response
+AgentDeck --write-usage-script        # write the status line script without touching settings
+```
+
+## Known limits
+
+- Live Codex tracking requires an interactive foreground process with a real terminal. New terminals appear immediately; chat details remain unavailable until a saved-thread match is established. Desktop app servers and background exec jobs are excluded, and ambiguous shared terminals are not controlled.
+- Codex Chat History excludes archived, attached child, and subagent chats. Working state is inferred conservatively from locally recorded turns; older unfinished turns are unknown. Handle approval prompts and provider-specific controls in the terminal.
+- Codex output-per-minute charts show observed local snapshot deltas and can be incomplete for activity before AgentDeck started or outside the bounded recent log tail.
+- Codex data formats are internal and can change. Missing model, context, usage or rate-limit data is left unavailable instead of inferred from Claude values.
+- opencode and LM Studio sessions are not shown yet.
+- Controls need iTerm2.
+- Slash commands (`/compact`, `/clear`, `/model`, `/effort`, `/remote-control`) are typed into the session like any other text. This is confirmed to work on an idle agent; whether a slash command takes effect while the agent is mid-turn is not confirmed.
+- Questions with several parts, multi-select, or a typed answer are shown but must be answered in the terminal.
+- Launching a session opens a new iTerm tab and takes keyboard focus for a moment.
+- The session registry and transcript formats are undocumented and may change between Claude Code versions.
+- Without the status line script, the context window size is estimated from the model.
+
+## Layout
+
+```
+Sources/AgentDeck/
+  AgentDeckApp.swift      app entry, menu bar item, CLI test flags
+  SessionStore.swift      app state, polling, actions
+  Scanner.swift           Claude registry, transcript tail, token counting
+  CodexScanner.swift      live Codex terminals and read-only SQLite/rollout data
+  CodexProcesses.swift    native interactive terminal process discovery
+  ClaudeHistoryScanner.swift  saved Claude chat metadata
+  HistoryView.swift       search and resume saved conversations
+  TerminalControl.swift   iTerm AppleScript: send, interrupt, focus, launch, trust prompt
+  Environment*.swift      what a folder's session will load
+  PlanLimits.swift        Anthropic usage endpoint
+  UsageHook.swift         status line script installer
+  DropSupport.swift       drag-and-drop attachments, retention cleanup
+  *View.swift, Components.swift, LaunchSheet.swift   UI
+```

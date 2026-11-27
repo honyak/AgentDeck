@@ -129,4 +129,23 @@ final class DeckMotionTests: XCTestCase {
             XCTAssertLessThanOrEqual(light(theme.shadow), light(theme.sea), "\(theme.id): the shadow would lighten the water")
         }
     }
+
+    func testEveryWorldIsComplete() {
+        XCTAssertEqual(Set(DeckWorld.allCases.map(\.rawValue)), ["ship", "space", "zoo", "kitchen", "camp"])
+        for world in DeckWorld.allCases {
+            XCTAssertFalse(world.title.isEmpty)
+            XCTAssertTrue(world.hint.contains("who needs you"), world.rawValue)
+            XCTAssertFalse(world.stormLabel.isEmpty)
+            // The ship wears the chosen colours; every other world brings its own, and says whether they are dark.
+            XCTAssertEqual(world.palette == nil, world == .ship)
+            if let palette = world.palette { XCTAssertEqual(palette.dark, world.dark, world.rawValue) }
+            XCTAssertNotEqual(world.status(working: 0, total: 0, pace: "0"), world.status(working: 0, total: 3, pace: "0"))
+            XCTAssertTrue(world.status(working: 2, total: 3, pace: "4K").contains("2/3 AT WORK · 4K TOK/MIN"))
+        }
+        // The worlds' own colours are not offered as ship colours.
+        XCTAssertFalse(DeckPalette.all.contains { ["meadow", "copper", "ember"].contains($0.id) })
+        XCTAssertEqual(WorldPainter.animal(13), WorldPainter.animals[1])
+        XCTAssertEqual(WorldPainter.chef(8), WorldPainter.chefs[0])
+        XCTAssertEqual(WorldPainter.camper(0), WorldPainter.campers[0])
+    }
 }

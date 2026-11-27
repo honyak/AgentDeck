@@ -42,7 +42,12 @@ render() {
   .build/debug/AgentDeck --render-deck "$OUT/deck.png" --demo --size 900x600 &&
   .build/debug/AgentDeck --render-deck "$OUT/small.png" --demo --size 420x300 --storm 1 &&
   .build/debug/AgentDeck --render-chat "$OUT/chat.png" &&
-  for f in deck small chat; do [[ $(stat -f%z "$OUT/$f.png") -gt 5000 ]] || return 1; done
+  # Every other world too, one of them small and in bad weather.
+  .build/debug/AgentDeck --render-deck "$OUT/space.png" --demo --world space --size 900x600 &&
+  .build/debug/AgentDeck --render-deck "$OUT/zoo.png" --demo --world zoo --size 420x300 --storm 1 &&
+  .build/debug/AgentDeck --render-deck "$OUT/kitchen.png" --demo --world kitchen --size 900x600 --storm 1 &&
+  .build/debug/AgentDeck --render-deck "$OUT/camp.png" --demo --world camp --size 640x480 &&
+  for f in deck small chat space zoo kitchen camp; do [[ $(stat -f%z "$OUT/$f.png") -gt 5000 ]] || return 1; done
 }
 version() { [[ "$(cat VERSION)" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] && grep -q "^## $(cat VERSION)" CHANGELOG.md; }
 

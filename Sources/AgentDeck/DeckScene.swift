@@ -244,6 +244,8 @@ struct DeckCanvas: View {
     var rungAt = Date.distantPast
     var splashAt = Date.distantPast
     var ripples: [DeckRipple] = []
+    /// Which place this is. The ship is drawn in pixels by `DeckPainter`; the others by `WorldPainter`.
+    var world = DeckWorld.ship
 
     var body: some View {
         Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
@@ -253,15 +255,22 @@ struct DeckCanvas: View {
             let speed = working ? 8 + 36 * drive : 0
             if still { motion.speed = speed; motion.storm = storm; motion.last = date }
             else { motion.advance(to: date, speed: speed, storm: storm) }
+            let rung = max(0, 1 - date.timeIntervalSince(rungAt) / 1.5)
+            let splash: Double? = date.timeIntervalSince(splashAt) < 1.3 ? date.timeIntervalSince(splashAt) / 1.3 : nil
+            if world != .ship {
+                WorldPainter(ctx: ctx, layout: layout, world: world, pal: palette, t: date.timeIntervalSinceReferenceDate,
+                             phase: motion.phase, way: min(1, motion.speed / 30), storm: motion.storm, still: still,
+                             activityLine: activityLine)
+                    .paint(sessions: sessions, size: size, selected: selected, hovered: hovered, now: date, lifted: lifted,
+                           helmHovered: helmHovered, rations: rations, unread: unread, rung: rung, splash: splash, ripples: ripples)
+                return
+            }
             DeckPainter(ctx: ctx, layout: layout, pal: palette, t: date.timeIntervalSinceReferenceDate,
                         phase: motion.phase, way: min(1, motion.speed / 30), storm: motion.storm, still: still,
                         activityLine: activityLine)
                 .paint(sessions: sessions, size: size, selected: selected, hovered: hovered, now: date,
                        lifted: lifted, meow: meow, helmHovered: helmHovered, rations: rations, unread: unread,
-                       // The swing dies away over a second and a half.
-                       rung: max(0, 1 - date.timeIntervalSince(rungAt) / 1.5),
-                       splash: date.timeIntervalSince(splashAt) < 1.3 ? date.timeIntervalSince(splashAt) / 1.3 : nil,
-                       ripples: ripples)
+                       rung: rung, splash: splash, ripples: ripples)
         }
     }
 }
@@ -382,13 +391,13 @@ struct DeckPainter {
     /// 0...1, `hz` times a second.
     private func pulse(_ hz: Double, _ offset: Double = 0) -> Double { (swing(hz, offset) + 1) / 2 }
 
-    private static func hash(_ text: String) -> Int {
+    static func hash(_ text: String) -> Int {
         var h: UInt32 = 2_166_136_261
         for b in text.utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
         return Int(h & 0x7fff_ffff)
     }
 
-    private static func hash(_ a: Int, _ b: Int) -> Int {
+    static func hash(_ a: Int, _ b: Int) -> Int {
         var h = UInt32(truncatingIfNeeded: a &* 73_856_093) ^ UInt32(truncatingIfNeeded: b &* 19_349_663)
         h ^= h >> 13
         h = h &* 1_274_126_177
@@ -1112,7 +1121,7 @@ struct DeckPainter {
 
     /// The station's card: name, a coloured state pill, model, and a context bar. This is the
     /// part meant to be read at a glance, so it uses plain type and colour rather than pixels.
-    private func nameplate(_ session: AgentSession, _ cell: DeckLayout.Cell, selected: Bool, unread: Bool, idleFor: TimeInterval) {
+    func nameplate(_ session: AgentSession, _ cell: DeckLayout.Cell, selected: Bool, unread: Bool, idleFor: TimeInterval) {
         let state = session.state
         let cellW = CGFloat(cell.w) * s
         let centre = CGFloat(cell.x) * s + cellW / 2

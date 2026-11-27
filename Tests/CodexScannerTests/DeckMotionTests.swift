@@ -130,22 +130,39 @@ final class DeckMotionTests: XCTestCase {
         }
     }
 
-    func testEveryWorldIsComplete() {
-        XCTAssertEqual(Set(DeckWorld.allCases.map(\.rawValue)), ["ship", "space", "zoo", "kitchen", "camp"])
-        for world in DeckWorld.allCases {
-            XCTAssertFalse(world.title.isEmpty)
-            XCTAssertTrue(world.hint.contains("who needs you"), world.rawValue)
-            XCTAssertFalse(world.stormLabel.isEmpty)
-            // The ship wears the chosen colours; every other world brings its own, and says whether they are dark.
-            XCTAssertEqual(world.palette == nil, world == .ship)
-            if let palette = world.palette { XCTAssertEqual(palette.dark, world.dark, world.rawValue) }
-            XCTAssertNotEqual(world.status(working: 0, total: 0, pace: "0"), world.status(working: 0, total: 3, pace: "0"))
-            XCTAssertTrue(world.status(working: 2, total: 3, pace: "4K").contains("2/3 AT WORK · 4K TOK/MIN"))
+    func testADarkThemeKeepsDarkOutlinesAndGivesPanelsLightText() {
+        func light(_ color: Color) -> Double {
+            let c = NSColor(color).usingColorSpace(.sRGB)!
+            return 0.2126 * Double(c.redComponent) + 0.7152 * Double(c.greenComponent) + 0.0722 * Double(c.blueComponent)
         }
-        // The worlds' own colours are not offered as ship colours.
-        XCTAssertFalse(DeckPalette.all.contains { ["meadow", "copper", "ember"].contains($0.id) })
-        XCTAssertEqual(WorldPainter.animal(13), WorldPainter.animals[1])
-        XCTAssertEqual(WorldPainter.chef(8), WorldPainter.chefs[0])
-        XCTAssertEqual(WorldPainter.camper(0), WorldPainter.campers[0])
+        let night = DeckPalette.midnight
+        XCTAssertEqual(DeckPalette.named("night"), night)
+        XCTAssertTrue(night.dark)
+        // Sprites: outline darkest, faces lightest, as on every other theme.
+        XCTAssertLessThan(light(night[0]), light(night[3]))
+        // The boards are dark, and what is drawn straight on them is light enough to see.
+        XCTAssertLessThan(light(night.deck), 0.2)
+        XCTAssertGreaterThan(light(night.mark) - light(night.deck), 0.5)
+        XCTAssertGreaterThan(light(night.mark) - light(night.sea), 0.5)
+        XCTAssertGreaterThan(light(night.seam), light(night.deck))
+        // A shadow on the boards is darker than they are, and rain can be seen against deck and water alike.
+        XCTAssertLessThan(light(night.boardShadow), light(night.deck))
+        XCTAssertGreaterThan(light(night.rain) - light(night.deck), 0.3)
+        XCTAssertGreaterThan(light(night.rain) - light(night.sea), 0.3)
+        XCTAssertGreaterThan(light(night.sky), light(night.sea))        // a storm greys the night rather than blacking it out
+        // Following the Mac only ever swaps in Midnight, and only while it is dark.
+        XCTAssertEqual(DeckPalette.showing(chosen: "tropic", followSystem: true, systemDark: true).id, "night")
+        XCTAssertEqual(DeckPalette.showing(chosen: "tropic", followSystem: true, systemDark: false).id, "tropic")
+        XCTAssertEqual(DeckPalette.showing(chosen: "tropic", followSystem: false, systemDark: true).id, "tropic")
+        // Panels and cards: light text on dark paper.
+        XCTAssertGreaterThan(light(night.ui[0]) - light(night.ui[3]), 0.6)
+        XCTAssertEqual(night.ui.ui, night.ui)
+        // Light themes are untouched by the split: their boards, marks and panels are their shades.
+        for theme in DeckPalette.all where !theme.dark {
+            XCTAssertEqual(theme.deck, theme[3]); XCTAssertEqual(theme.seam, theme[2])
+            XCTAssertEqual(theme.rail, theme[1]); XCTAssertEqual(theme.mark, theme[0])
+            XCTAssertEqual(theme.ui, theme)
+            XCTAssertEqual(theme.rain, theme.crest); XCTAssertEqual(theme.boardShadow, theme[2]); XCTAssertEqual(theme.sky, theme[0])
+        }
     }
 }

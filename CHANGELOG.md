@@ -2,6 +2,10 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.13.0
+
+- Midnight, a proper dark theme for the Deck, replaces Night Watch. The extra worlds from 0.12.0 are removed.
+
 ## 0.12.0
 
 - Added four worlds beside the ship (removed in 0.13.0).

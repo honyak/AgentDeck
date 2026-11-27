@@ -42,13 +42,15 @@ struct DeckTranscript: View {
         switch item.kind {
         case .user:
             VStack(alignment: .leading, spacing: 3) {
-                stamp("YOU", item.time).font(DeckFont.label).foregroundStyle(pal[2])
+                stamp("YOU", item.time).font(DeckFont.label).foregroundStyle(pal.dark ? pal[1] : pal[2])
                 DeckOrder(text: item.text)
             }
             .padding(.horizontal, 9).padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(pal[3])
-            .background(pal[0])
+            // Your messages are slips of the ink colour. On a dark theme that would be a
+            // block of white, so they are a raised shade of the panel instead.
+            .foregroundStyle(pal.dark ? pal[0] : pal[3])
+            .background(pal.dark ? pal[2] : pal[0])
         case .assistant:
             VStack(alignment: .leading, spacing: 4) {
                 // One name per turn; the replies between tool runs follow on without it.

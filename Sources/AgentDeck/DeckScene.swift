@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Four shades for everything aboard, ink first and the deck last, in the manner of an old
-/// handheld screen, plus the colours of the water, which a theme may choose separately.
+/// Four shades for everything aboard, darkest first, in the manner of an old handheld
+/// screen. A theme may also choose the water, the boards and the panels separately, which
+/// is what lets a dark theme keep dark outlines and light faces on a dark deck.
 struct DeckPalette: Identifiable, Equatable {
     let id: String
     let name: String
@@ -10,24 +11,62 @@ struct DeckPalette: Identifiable, Equatable {
     let sea: Color
     let crest: Color
     let foam: Color
-    /// The deck is dark and the ink light, so panels use the dark control style.
+    /// The boards, the seams between them (and shadows cast on them), and the rail.
+    let deck: Color
+    let seam: Color
+    let rail: Color
+    /// Ink for anything drawn straight onto the deck or the water with no fill of its own:
+    /// gulls, the wheel, the cat, selection marks.
+    let mark: Color
+    /// The four shades as panels, cards and their text use them: ink first, paper last.
+    let panel: [Color]
+    /// Panels use the dark control style.
     let dark: Bool
-    /// What darkens: the ship's shadow on the water and a heavy sky. The ink does this on a
-    /// light theme, but on a dark one the ink is the lightest colour there is.
+    /// Rain, a shadow lying on the boards, and the haze a storm puts over everything. On a
+    /// light theme these are the crest, the seam and the ink; a dark one needs its own, or
+    /// rain is lost on dark water and a shadow comes out lighter than the deck.
+    var rain: Color
+    var boardShadow: Color
+    var sky: Color
+
+    /// The ship's shadow on the water.
     var shadow: Color { dark ? .black : shades[0] }
 
+    /// Which theme shows: the one chosen, or Midnight while the Mac is dark and asked to follow it.
+    static func showing(chosen: String, followSystem: Bool, systemDark: Bool) -> DeckPalette {
+        followSystem && systemDark ? midnight : named(chosen)
+    }
+
     subscript(_ shade: Int) -> Color { shades[min(max(shade, 0), 3)] }
+
+    /// This theme as panels and cards see it. The same as the theme itself unless it is dark.
+    var ui: DeckPalette {
+        DeckPalette(id: id, name: name, shades: panel, sea: sea, crest: crest, foam: foam, deck: deck, seam: seam,
+                    rail: rail, mark: mark, panel: panel, dark: dark, rain: rain, boardShadow: boardShadow, sky: sky)
+    }
 
     private static func colour(_ hex: Int) -> Color {
         Color(red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255, blue: Double(hex & 0xff) / 255)
     }
 
     /// `water` is sea, crest, foam. Without it the water takes the two middle shades, as the first themes did.
-    private static func make(_ id: String, _ name: String, _ hex: [Int], water: [Int]? = nil, dark: Bool = false) -> DeckPalette {
+    private static func make(_ id: String, _ name: String, _ hex: [Int], water: [Int]? = nil) -> DeckPalette {
         let w = water ?? [hex[1], hex[2], hex[3]]
-        return DeckPalette(id: id, name: name, shades: hex.map(colour), sea: colour(w[0]), crest: colour(w[1]),
-                           foam: colour(w[2]), dark: dark)
+        let shades = hex.map(colour)
+        return DeckPalette(id: id, name: name, shades: shades, sea: colour(w[0]), crest: colour(w[1]), foam: colour(w[2]),
+                           deck: shades[3], seam: shades[2], rail: shades[1], mark: shades[0], panel: shades, dark: false,
+                           rain: colour(w[1]), boardShadow: shades[2], sky: shades[0])
     }
+
+    /// A ship at night: lit faces and desks on dark boards, dark water, dark panels with light text.
+    static let midnight = DeckPalette(
+        id: "night", name: "Midnight",
+        shades: [0x0a0c11, 0x566178, 0x9ba7bf, 0xeef2f9].map(colour),
+        sea: colour(0x0b0e14), crest: colour(0x2b3548), foam: colour(0x8c98b0),
+        deck: colour(0x1d222c), seam: colour(0x2a313f), rail: colour(0x364057), mark: colour(0xdfe5f0),
+        panel: [0xe8ecf4, 0x8d97aa, 0x30384a, 0x151920].map(colour), dark: true,
+        // Rain shows pale against the dark, shadows are darker than the boards, and a storm greys the night.
+        rain: colour(0x9aa8c4), boardShadow: colour(0x11141a), sky: colour(0x5b6b8a))
 
     static let all: [DeckPalette] = [
         make("classic", "Classic Green", [0x081820, 0x346856, 0x88c070, 0xe0f8d0]),
@@ -38,7 +77,7 @@ struct DeckPalette: Identifiable, Equatable {
         make("tropic", "Tropic", [0x2b1d14, 0x8a5a33, 0xd9b77e, 0xf6e7c4], water: [0x1f8fb0, 0x6fcbe0, 0xffffff]),
         make("daylight", "Daylight", [0x1f2933, 0x6b7785, 0xc9d2dc, 0xfbfcfd], water: [0x8fc3e3, 0x5f9fc8, 0xffffff]),
         make("sunset", "Sunset", [0x2d1b3d, 0x8b3a62, 0xf2a65a, 0xffe8c9], water: [0x4a2f6b, 0xd9647f, 0xffd9a0]),
-        make("night", "Night Watch", [0xe6e9ff, 0x9aa3d6, 0x3a4170, 0x1b1f3b], water: [0x0a0d1f, 0x2a3160, 0x9aa3d6], dark: true),
+        midnight,
     ]
 
     static func named(_ id: String) -> DeckPalette { all.first { $0.id == id } ?? all[0] }
@@ -244,8 +283,6 @@ struct DeckCanvas: View {
     var rungAt = Date.distantPast
     var splashAt = Date.distantPast
     var ripples: [DeckRipple] = []
-    /// Which place this is. The ship is drawn in pixels by `DeckPainter`; the others by `WorldPainter`.
-    var world = DeckWorld.ship
 
     var body: some View {
         Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
@@ -255,22 +292,15 @@ struct DeckCanvas: View {
             let speed = working ? 8 + 36 * drive : 0
             if still { motion.speed = speed; motion.storm = storm; motion.last = date }
             else { motion.advance(to: date, speed: speed, storm: storm) }
-            let rung = max(0, 1 - date.timeIntervalSince(rungAt) / 1.5)
-            let splash: Double? = date.timeIntervalSince(splashAt) < 1.3 ? date.timeIntervalSince(splashAt) / 1.3 : nil
-            if world != .ship {
-                WorldPainter(ctx: ctx, layout: layout, world: world, pal: palette, t: date.timeIntervalSinceReferenceDate,
-                             phase: motion.phase, way: min(1, motion.speed / 30), storm: motion.storm, still: still,
-                             activityLine: activityLine)
-                    .paint(sessions: sessions, size: size, selected: selected, hovered: hovered, now: date, lifted: lifted,
-                           helmHovered: helmHovered, rations: rations, unread: unread, rung: rung, splash: splash, ripples: ripples)
-                return
-            }
             DeckPainter(ctx: ctx, layout: layout, pal: palette, t: date.timeIntervalSinceReferenceDate,
                         phase: motion.phase, way: min(1, motion.speed / 30), storm: motion.storm, still: still,
                         activityLine: activityLine)
                 .paint(sessions: sessions, size: size, selected: selected, hovered: hovered, now: date,
                        lifted: lifted, meow: meow, helmHovered: helmHovered, rations: rations, unread: unread,
-                       rung: rung, splash: splash, ripples: ripples)
+                       // The swing dies away over a second and a half.
+                       rung: max(0, 1 - date.timeIntervalSince(rungAt) / 1.5),
+                       splash: date.timeIntervalSince(splashAt) < 1.3 ? date.timeIntervalSince(splashAt) / 1.3 : nil,
+                       ripples: ripples)
         }
     }
 }
@@ -308,16 +338,26 @@ struct DeckPainter {
 
     private func px(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ shade: Int) {
         guard w > 0, h > 0 else { return }
-        ctx.fill(Path(pixelRect(x, y, w, h)), with: .color(pal[shade]))
+        ctx.fill(Path(pixelRect(x, y, w, h)), with: .color(tone(shade)))
     }
 
-    /// Rows of "0123" shade digits; anything else is see-through.
-    private func sprite(_ rows: [String], _ x: Int, _ y: Int, flipped: Bool = false) {
+    /// Shade 4 is ink laid straight on the deck or water; shade 5 is a shadow on the boards.
+    /// On a light theme these are shades 0 and 2. On a dark one they are not.
+    static let inkMark = 4, boardShadow = 5
+    private func tone(_ shade: Int) -> Color {
+        shade == Self.inkMark ? pal.mark : shade == Self.boardShadow ? pal.boardShadow : pal[shade]
+    }
+
+    /// Rows of "0123" shade digits; anything else is see-through. A silhouette with no fill of
+    /// its own passes `ink: inkMark` so that its "0" shows up on a dark deck.
+    private func sprite(_ rows: [String], _ x: Int, _ y: Int, flipped: Bool = false, ink: Int = 0) {
         for (r, source) in rows.enumerated() {
             let row = flipped ? String(source.reversed()) : source
             var runStart = 0, runShade = -1, c = 0
             for ch in row.utf8 {
-                let shade = (ch >= 48 && ch <= 51) ? Int(ch) - 48 : -1
+                let digit = (ch >= 48 && ch <= 51) ? Int(ch) - 48 : -1
+                // A light silhouette on a dark deck keeps its eye: the lightest shade would vanish into it.
+                let shade = digit == 0 ? ink : digit == 3 && ink == Self.inkMark && pal.dark ? 0 : digit
                 if shade != runShade {
                     if runShade >= 0 { px(x + runStart, y + r, c - runStart, 1, runShade) }
                     runStart = c
@@ -361,7 +401,7 @@ struct DeckPainter {
     }
 
     private func fill(_ rect: CGRect, _ shade: Int, _ opacity: Double = 1) {
-        ctx.fill(Path(rect), with: .color(pal[shade].opacity(min(1, max(0, opacity)))))
+        ctx.fill(Path(rect), with: .color(tone(shade).opacity(min(1, max(0, opacity)))))
     }
 
     /// Whole pixels of foam: spray thrown up from the water.
@@ -391,13 +431,13 @@ struct DeckPainter {
     /// 0...1, `hz` times a second.
     private func pulse(_ hz: Double, _ offset: Double = 0) -> Double { (swing(hz, offset) + 1) / 2 }
 
-    static func hash(_ text: String) -> Int {
+    private static func hash(_ text: String) -> Int {
         var h: UInt32 = 2_166_136_261
         for b in text.utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
         return Int(h & 0x7fff_ffff)
     }
 
-    static func hash(_ a: Int, _ b: Int) -> Int {
+    private static func hash(_ a: Int, _ b: Int) -> Int {
         var h = UInt32(truncatingIfNeeded: a &* 73_856_093) ^ UInt32(truncatingIfNeeded: b &* 19_349_663)
         h ^= h >> 13
         h = h &* 1_274_126_177
@@ -418,7 +458,7 @@ struct DeckPainter {
             ripple(at: mark.at, age: now.timeIntervalSince(mark.began) / DeckRipple.life)
         }
         whale(splash: splash)
-        if storm > 0 { ctx.fill(everything, with: .color(pal.shadow.opacity(0.16 * storm))) }   // a heavy sky darkens the water
+        if storm > 0 { ctx.fill(everything, with: .color(pal.sky.opacity(0.16 * storm))) }   // a heavy sky darkens the water
         // The ship rides the swell, and everything aboard rides with it.
         let ship = moved(0, swing(0.16) * (0.35 + 1.1 * storm))
         ship.wake()
@@ -441,13 +481,13 @@ struct DeckPainter {
         ship.cat(meow: meow, keeping: DeckCrew.longestWaiting(sessions))
         if let lifted, let session = sessions.first(where: { $0.id == lifted.id }) {
             let x = Int(lifted.at.x / s) - 7, y = Int(lifted.at.y / s) - 12
-            px(x + 2, y + 19, 10, 2, 2)                                // shadow under the dangling feet
+            px(x + 2, y + 19, 10, 2, Self.boardShadow)                 // shadow under the dangling feet
             crew(session, x: x, y: y, eyesClosed: false, waving: false, walking: true)
         }
         if sessions.isEmpty {
             let mid = CGPoint(x: CGFloat(layout.hullL + layout.hullR) / 2 * s, y: CGFloat(layout.hullTop + layout.hullBottom) / 2 * s)
             ctx.draw(Text("No crew aboard. Press ⌘N to sign some on.")
-                .font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(pal[0]), at: mid)
+                .font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(pal.mark), at: mid)
         }
     }
 
@@ -474,7 +514,7 @@ struct DeckPainter {
                 var newest = Path()
                 newest.move(to: CGPoint(x: x * s, y: y * s))
                 newest.addLine(to: CGPoint(x: (x - length * slant) * s, y: (y + length) * s))
-                ctx.stroke(newest, with: .color(pal.crest.opacity(0.7 * (amount - Double(count - 1)))),
+                ctx.stroke(newest, with: .color(pal.rain.opacity(0.7 * (amount - Double(count - 1)))),
                            style: StrokeStyle(lineWidth: max(1, s * 0.6), lineCap: .round))
             } else if close {
                 near.move(to: CGPoint(x: x * s, y: y * s))
@@ -485,8 +525,8 @@ struct DeckPainter {
             }
         }
         let weight = min(1, 0.35 + storm)
-        ctx.stroke(far, with: .color(pal.crest.opacity(0.5 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.45), lineCap: .round))
-        ctx.stroke(near, with: .color(pal.crest.opacity(0.95 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.7), lineCap: .round))
+        ctx.stroke(far, with: .color(pal.rain.opacity(0.5 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.45), lineCap: .round))
+        ctx.stroke(near, with: .color(pal.rain.opacity(0.95 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.7), lineCap: .round))
     }
 
     /// Two layers of water. Long bands of swell drift by slowly underneath; small crests
@@ -561,7 +601,7 @@ struct DeckPainter {
     private func whale(splash: Double? = nil) {
         guard !still, let place = layout.whale(at: t) else { return }
         let (p, x, y) = at(place.x, place.y + swing(0.4) * 0.7)
-        p.sprite(Self.whaleRows, x, y)
+        p.sprite(Self.whaleRows, x, y, ink: Self.inkMark)
         if let splash, splash < 1 {
             let rise = sin(.pi * min(1, splash * 1.4)) * 9
             for i in 0..<Int(rise.rounded()) {
@@ -607,16 +647,16 @@ struct DeckPainter {
     /// The ship's bell. It sways while someone is waiting on you and swings hard when rung.
     private func bell(swing amount: Double) {
         let place = layout.bell
-        px(place.x + 4, place.y - 3, 1, 3, 0)                         // the bracket it hangs from
-        px(place.x + 2, place.y - 4, 5, 1, 0)
+        px(place.x + 4, place.y - 3, 1, 3, 4)                         // the bracket it hangs from
+        px(place.x + 2, place.y - 4, 5, 1, 4)
         let lean = swing(amount > 0.5 ? 3.2 : 1.1) * amount * 2.2
         let (p, x, y) = at(Double(place.x) + lean, Double(place.y))
         p.sprite(Self.bellRows, x, y)
         let (c, cx, cy) = at(Double(place.x + 4) - lean * 0.9, Double(place.y + 6))
-        c.px(cx, cy, 1, 2, 0)                                           // the clapper lags behind
+        c.px(cx, cy, 1, 2, 4)                                           // the clapper lags behind
         if amount > 0.5 {                                               // rung: marks either side, which also show when nothing may move
             let ring = faded(min(1, (amount - 0.5) * 2.5))
-            for (dx, dy) in [(-3, 1), (-4, 3), (-3, 5), (11, 1), (12, 3), (11, 5)] { ring.px(place.x + dx, place.y + dy, 1, 1, 0) }
+            for (dx, dy) in [(-3, 1), (-4, 3), (-3, 5), (11, 1), (12, 3), (11, 5)] { ring.px(place.x + dx, place.y + dy, 1, 1, 4) }
         }
     }
 
@@ -662,7 +702,7 @@ struct DeckPainter {
 
     /// A water cask for one plan limit: full while the limit is untouched, drained as it is spent.
     private func cask(_ x: Int, _ y: Int, used: Double) {
-        px(x + 1, y + 12, 9, 1, 2)                                   // shadow on the boards
+        px(x + 1, y + 12, 9, 1, Self.boardShadow)                    // shadow on the boards
         px(x + 2, y, 6, 12, 0); px(x + 1, y + 1, 8, 10, 0); px(x, y + 2, 10, 8, 0)
         px(x + 2, y + 1, 6, 10, 3); px(x + 1, y + 2, 8, 8, 3)
         let low = used >= 80
@@ -700,9 +740,9 @@ struct DeckPainter {
             let plank = pixelRect(e.l + 3, y, e.r - e.l - 6, 1)
             if plankLine { seams.addRect(plank) } else { boards.addRect(plank) }
         }
-        ctx.fill(rails, with: .color(pal[1]))
-        ctx.fill(boards, with: .color(pal[3]))
-        ctx.fill(seams, with: .color(pal[2]))
+        ctx.fill(rails, with: .color(pal.rail))
+        ctx.fill(boards, with: .color(pal.deck))
+        ctx.fill(seams, with: .color(pal.seam))
         // Butt joints, staggered board to board.
         var row = 0, joints = Path()
         for y in stride(from: top + 3, to: bottom - 10, by: 8) {
@@ -712,7 +752,7 @@ struct DeckPainter {
             }
             row += 1
         }
-        ctx.fill(joints, with: .color(pal[2]))
+        ctx.fill(joints, with: .color(pal.seam))
         // Rail posts.
         var posts = Path()
         for x in stride(from: layout.hullL + 8, to: layout.hullR, by: 12) {
@@ -721,10 +761,10 @@ struct DeckPainter {
         }
         ctx.fill(posts, with: .color(pal[0]))
         let mid = (top + bottom) / 2
-        sprite(Self.wheelRows, layout.hullL + 9, mid - 6)
+        sprite(Self.wheelRows, layout.hullL + 9, mid - 6, ink: Self.inkMark)
         if helmHovered {
             let (p, x, y) = at(Double(layout.hullL + 12), Double(mid - 13) + pulse(0.9) * 1.2)
-            p.px(x, y, 7, 1, 0); p.px(x + 1, y + 1, 5, 1, 0); p.px(x + 2, y + 2, 3, 1, 0); p.px(x + 3, y + 3, 1, 1, 0)
+            p.px(x, y, 7, 1, 4); p.px(x + 1, y + 1, 5, 1, 4); p.px(x + 2, y + 2, 3, 1, 4); p.px(x + 3, y + 3, 1, 1, 4)
         }
         for (i, used) in rations.prefix(3).enumerated() {
             let place = [(6, -14), (6, 2), (19, -6)][i]
@@ -762,15 +802,18 @@ struct DeckPainter {
     private func cat(meow: Bool, keeping watch: String? = nil) {
         guard let place = layout.cat(at: glide, keeping: watch) else { return }
         let (p, x, y) = at(place.x, Double(place.y))
+        // Keeping someone company it sits on their desk, which is light: a light cat would be lost on it at night.
+        let onDesk = layout.cells.contains { $0.id == watch }
+        let ink = pal.dark && onDesk ? 1 : Self.inkMark
         if place.walking {
-            p.sprite(Self.catRows, x, y, flipped: !place.facingRight)
+            p.sprite(Self.catRows, x, y, flipped: !place.facingRight, ink: Self.inkMark)
             let step = (frame / 2) % 2
-            p.px(x + 2 + step, y + 6, 1, 1, 0); p.px(x + 4 - step, y + 6, 1, 1, 0)
-            p.px(x + 8 + step, y + 6, 1, 1, 0); p.px(x + 10 - step, y + 6, 1, 1, 0)
+            p.px(x + 2 + step, y + 6, 1, 1, 4); p.px(x + 4 - step, y + 6, 1, 1, 4)
+            p.px(x + 8 + step, y + 6, 1, 1, 4); p.px(x + 10 - step, y + 6, 1, 1, 4)
         } else {
-            p.sprite(Self.catSitting, x, y - 1, flipped: !place.facingRight)
+            p.sprite(Self.catSitting, x, y - 1, flipped: !place.facingRight, ink: ink)
             let flick = (frame / 4) % 2
-            p.px(place.facingRight ? x - 1 - flick : x + 8 + flick, y + 5 - flick, 1, 1, 0)   // tail
+            p.px(place.facingRight ? x - 1 - flick : x + 8 + flick, y + 5 - flick, 1, 1, ink)   // tail
         }
         if meow {
             let (b, bx, by) = p.at(Double(x), Double(y - 14) + swing(0.4) * 0.6)
@@ -863,14 +906,16 @@ struct DeckPainter {
             px(x + 11 + swing, y + 2, 4, 4, 0); px(x + 12 + swing, y + 3, 2, 2, 2)
         }
         let model = (session.info.model ?? "").lowercased()
+        // Headwear is mostly ink, and part of it overhangs the deck: at night it is a lighter shade so it still reads.
+        let ink = pal.dark ? 1 : 0
         if session.provider == .codex {
-            sprite(Self.headset, x, y - 1)
+            sprite(Self.headset, x, y - 1, ink: ink)
         } else if model.contains("fable") || model.contains("mythos") {
-            sprite(Self.captainHat, x, y - 2)
+            sprite(Self.captainHat, x, y - 2, ink: ink)
         } else if model.contains("opus") {
-            sprite(Self.bandana, x, y)
+            sprite(Self.bandana, x, y, ink: ink)
         } else if model.contains("sonnet") {
-            sprite(Self.cap, x, y)
+            sprite(Self.cap, x, y, ink: ink)
         }
     }
 
@@ -904,7 +949,7 @@ struct DeckPainter {
     }
 
     private func desk(_ x: Int, _ y: Int, working: Bool, open: Bool) {
-        px(x + 1, y + 14, 28, 1, 2)                                  // shadow on the boards
+        px(x + 1, y + 14, 28, 1, Self.boardShadow)                   // shadow on the boards
         outlined(x, y, 30, 9, fill: 3)
         outlined(x, y + 8, 30, 6, fill: 2)
         px(x + 10, y + 9, 1, 4, 1); px(x + 20, y + 9, 1, 4, 1)
@@ -945,7 +990,8 @@ struct DeckPainter {
         let flash = inverted
         px(x + 1, y, 10, 1, 0); px(x, y + 1, 12, 8, 0); px(x + 1, y + 9, 10, 1, 0)
         px(x + 1, y + 1, 10, 8, flash ? 0 : 3)
-        px(x + 4, y + 10, 3, 1, 0); px(x + 5, y + 11, 1, 1, 0)
+        let tail = pal.dark && !flash ? 3 : 0                         // on dark boards the tail is the bubble's own colour
+        px(x + 4, y + 10, 3, 1, tail); px(x + 5, y + 11, 1, 1, tail)
         let ink = flash ? 3 : 0
         switch kind {
         case .alert:
@@ -1001,11 +1047,11 @@ struct DeckPainter {
             let (p, x, y) = at(Double(cell.x + cell.w / 2 - 2) + cos(angle) * Double(cell.w / 2 - 10),
                                Double(cell.y + 21) + sin(angle) * 8 + swing(0.5, Double(g) / 6) * 0.8)
             if (frame + g) % 4 < 2 {                                    // wings up
-                p.px(x, y, 2, 1, 0); p.px(x + 5, y, 2, 1, 0); p.px(x + 1, y + 1, 2, 1, 0); p.px(x + 4, y + 1, 2, 1, 0)
-                p.px(x + 3, y + 2, 1, 1, 0)
+                p.px(x, y, 2, 1, 4); p.px(x + 5, y, 2, 1, 4); p.px(x + 1, y + 1, 2, 1, 4); p.px(x + 4, y + 1, 2, 1, 4)
+                p.px(x + 3, y + 2, 1, 1, 4)
             } else {                                                    // wings down
-                p.px(x + 1, y + 1, 5, 1, 0); p.px(x, y + 2, 2, 1, 0); p.px(x + 5, y + 2, 2, 1, 0)
-                p.px(x + 3, y + 2, 1, 1, 0)
+                p.px(x + 1, y + 1, 5, 1, 4); p.px(x, y + 2, 2, 1, 4); p.px(x + 5, y + 2, 2, 1, 4)
+                p.px(x + 3, y + 2, 1, 1, 4)
             }
         }
     }
@@ -1019,17 +1065,32 @@ struct DeckPainter {
         let idleFor = now.timeIntervalSince(session.statusUpdatedAt)
 
         if selected || hovered {
-            let shade = selected ? 0 : 1, x0 = cell.x + 2, y0 = cell.y + 2, x1 = cell.x + cell.w - 3, y1 = cell.y + DeckLayout.cellH - 4
+            let shade = selected ? Self.inkMark : 1, x0 = cell.x + 2, y0 = cell.y + 2, x1 = cell.x + cell.w - 3, y1 = cell.y + DeckLayout.cellH - 4
+            // Hovered, not selected: the mid shade by day; at night that is too close to the boards.
+            let corner = !selected && pal.dark ? faded(0.55) : self
+            let tint = !selected && pal.dark ? Self.inkMark : shade
             for (cx, cy, dx, dy) in [(x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)] {
-                px(dx > 0 ? cx : cx - 6, cy, 7, 1, shade)
-                px(cx, dy > 0 ? cy : cy - 6, 1, 7, shade)
+                corner.px(dx > 0 ? cx : cx - 6, cy, 7, 1, tint)
+                corner.px(cx, dy > 0 ? cy : cy - 6, 1, 7, tint)
             }
         }
         cargo(session, deskX: deskX, deskY: deskY)
         if session.remoteControlOn {                                   // signal lamp: Remote Control is on
-            px(deskX + 1, deskY - 7, 1, 7, 0)
+            px(deskX + 1, deskY - 7, 1, 7, Self.inkMark)
             px(deskX, deskY - 9, 3, 2, 2)
             faded(pulse(0.6)).px(deskX, deskY - 9, 3, 2, 0)
+        }
+
+        // At night a screen lights whoever is working at it, and a call for help shows from across the deck.
+        if pal.dark, !lifted, state == .working || state == .needsYou {
+            let warm = state == .needsYou
+            let gx = CGFloat(warm ? deskX + 40 : deskX + 15) * s, gy = CGFloat(deskY - (warm ? 4 : 2)) * s
+            let reach = CGFloat(warm ? 20 : 24) * s
+            let strength = warm ? 0.22 + 0.2 * pulse(1.1) : 0.2 + 0.05 * pulse(1.7, own)
+            let light = warm ? Color(red: 1, green: 0.55, blue: 0.15) : Color(red: 0.55, green: 0.8, blue: 1)
+            ctx.fill(Path(ellipseIn: CGRect(x: gx - reach, y: gy - reach * 0.8, width: reach * 2, height: reach * 1.6)),
+                     with: .radialGradient(Gradient(colors: [light.opacity(strength), light.opacity(0)]),
+                                           center: CGPoint(x: gx, y: gy), startRadius: 0, endRadius: reach))
         }
 
         // Where the head is, between pixels. The crew member and their bubble are drawn there.
@@ -1055,12 +1116,13 @@ struct DeckPainter {
             headY = Double(deskY - 6) - abs(swing(0.9, own)) * 2.4       // hopping for attention
             if !lifted {
                 let (g, gx, gy) = at(headX, Double(deskY + 10))
-                g.px(gx + 3, gy, 8, 1, 2)                               // shadow stays on the boards while they hop
+                g.px(gx + 3, gy, 8, 1, Self.boardShadow)                               // shadow stays on the boards while they hop
                 let (p, x, y) = at(headX, headY)
                 p.crew(session, x: x, y: y, eyesClosed: false, waving: true)
                 let (b, bx, by) = at(headX + 1, headY - 14)
                 b.bubble(bx, by, .alert)
-                b.faded(pulse(1.1)).bubble(bx, by, .alert, inverted: true)
+                // The flash is the bubble turning to ink, which at night would be it going dark; the glow does that job there.
+                if !pal.dark { b.faded(pulse(1.1)).bubble(bx, by, .alert, inverted: true) }
             }
         default:
             let asleep = idleFor > 600
@@ -1083,7 +1145,7 @@ struct DeckPainter {
             headY = Double(deskY - 6) - (fresh ? abs(swing(1, own)) * 2 : 0)
             if !lifted {
                 let (g, gx, gy) = at(headX, Double(deskY + 10))
-                g.px(gx + 3, gy, 8, 1, 2)
+                g.px(gx + 3, gy, 8, 1, Self.boardShadow)
                 let (p, x, y) = at(headX, headY)
                 p.crew(session, x: x, y: y, eyesClosed: asleep || (frame + seed) % 40 < 2, waving: false, walking: walking)
                 if fresh { p.bubble(x + 1, y - 14, .done) }
@@ -1092,28 +1154,28 @@ struct DeckPainter {
                         let rise = (glide * 0.28 + Double(i) / 3 + 0.17).truncatingRemainder(dividingBy: 1)
                         let (z, zx, zy) = at(headX + 13 + rise * 9 + swing(0.5, Double(i) / 3) * 0.8, headY - 2 - rise * 15)
                         let ink = z.faded(sin(.pi * rise))
-                        ink.px(zx, zy, 3, 1, 0); ink.px(zx + 1, zy + 1, 1, 1, 0); ink.px(zx, zy + 2, 3, 1, 0)
+                        ink.px(zx, zy, 3, 1, 4); ink.px(zx + 1, zy + 1, 1, 1, 4); ink.px(zx, zy + 2, 3, 1, 4)
                     }
                 }
             }
         }
         gulls(session.runningSubagents, cell, seed: seed)
         if session.runningSubagents > 0 {                              // say what the gulls are, and how many
-            let n = session.runningSubagents
+            let n = session.runningSubagents, ui = pal.ui
             let words = ctx.resolve(Text("\(n) subagent\(n == 1 ? "" : "s")")
-                .font(.system(size: min(11.5, max(8.5, 3.8 * s)), weight: .semibold)).foregroundColor(pal[0].opacity(0.78)))
+                .font(.system(size: min(11.5, max(8.5, 3.8 * s)), weight: .semibold)).foregroundColor(ui[0].opacity(0.78)))
             let mid = CGFloat(cell.x) * s + CGFloat(cell.w) * s / 2, y = CGFloat(cell.y + 3) * s
             let tagSize = min(11.5, max(8.5, 3.8 * s))
             let wide = DeckTextWidths.width("g\(tagSize)|\(n)") { words.measure(in: CGSize(width: 400, height: 40)).width }
             let tag = CGRect(x: mid - wide / 2 - 6, y: y - 1, width: wide + 12, height: tagSize + 5)
-            ctx.fill(Path(roundedRect: tag, cornerRadius: tag.height / 2), with: .color(pal[3].opacity(0.94)))
-            ctx.stroke(Path(roundedRect: tag, cornerRadius: tag.height / 2), with: .color(pal[2]), lineWidth: 1)
+            ctx.fill(Path(roundedRect: tag, cornerRadius: tag.height / 2), with: .color(ui[3].opacity(0.94)))
+            ctx.stroke(Path(roundedRect: tag, cornerRadius: tag.height / 2), with: .color(ui[2]), lineWidth: 1)
             ctx.draw(words, at: CGPoint(x: mid, y: tag.midY), anchor: .center)
         }
 
         if (selected || hovered) && !lifted {
             let (p, x, y) = at(headX + 3, headY - 22 + pulse(0.9) * 1.2)
-            p.px(x, y, 7, 1, 0); p.px(x + 1, y + 1, 5, 1, 0); p.px(x + 2, y + 2, 3, 1, 0); p.px(x + 3, y + 3, 1, 1, 0)
+            p.px(x, y, 7, 1, 4); p.px(x + 1, y + 1, 5, 1, 4); p.px(x + 2, y + 2, 3, 1, 4); p.px(x + 3, y + 3, 1, 1, 4)
         }
 
         nameplate(session, cell, selected: selected, unread: unread, idleFor: idleFor)
@@ -1121,8 +1183,8 @@ struct DeckPainter {
 
     /// The station's card: name, a coloured state pill, model, and a context bar. This is the
     /// part meant to be read at a glance, so it uses plain type and colour rather than pixels.
-    func nameplate(_ session: AgentSession, _ cell: DeckLayout.Cell, selected: Bool, unread: Bool, idleFor: TimeInterval) {
-        let state = session.state
+    private func nameplate(_ session: AgentSession, _ cell: DeckLayout.Cell, selected: Bool, unread: Bool, idleFor: TimeInterval) {
+        let state = session.state, ui = pal.ui
         let cellW = CGFloat(cell.w) * s
         let centre = CGFloat(cell.x) * s + cellW / 2
         let top = CGFloat(cell.deskY + 19) * s
@@ -1141,19 +1203,19 @@ struct DeckPainter {
             switch state {
             case .working: return ("Working \(ago)", Color(red: 0.14, green: 0.40, blue: 0.84))
             case .needsYou: return ("Needs you \(ago)", Color(red: 0.84, green: 0.38, blue: 0.04))
-            case .idle: return unread ? ("Reply ready", Color(red: 0.10, green: 0.52, blue: 0.28)) : ("Idle \(ago)", pal[1])
-            case .other: return (state.label, pal[1])
+            case .idle: return unread ? ("Reply ready", Color(red: 0.10, green: 0.52, blue: 0.28)) : ("Idle \(ago)", ui[1])
+            case .other: return (state.label, ui[1])
             }
         }()
-        let dim = pal[0].opacity(0.78)
-        let titleText = Text(session.displayTitle).font(.system(size: size, weight: .semibold)).foregroundColor(pal[0])
+        let dim = ui[0].opacity(0.78)
+        let titleText = Text(session.displayTitle).font(.system(size: size, weight: .semibold)).foregroundColor(ui[0])
         // The neutral pill is a palette shade, so its words take the deck's colour; the others are white on colour.
         let neutral = state == .idle && !unread || { if case .other = state { return true } else { return false } }()
-        let pillText = Text(word).font(.system(size: small, weight: .bold)).foregroundColor(neutral ? pal[3] : .white)
+        let pillText = Text(word).font(.system(size: small, weight: .bold)).foregroundColor(neutral ? ui[3] : .white)
         let modelText = Text(Format.modelName(session.info.model)).font(.system(size: small, weight: .medium)).foregroundColor(dim)
         let percentText = Text(session.contextPercent).font(.system(size: small, weight: .medium).monospacedDigit()).foregroundColor(dim)
         let activityText = state == .working ? session.info.currentActivity.map {
-            Text($0.prefix(120)).font(.system(size: small, design: .monospaced)).foregroundColor(pal[0].opacity(0.72))
+            Text($0.prefix(120)).font(.system(size: small, design: .monospaced)).foregroundColor(ui[0].opacity(0.72))
         } : nil
 
         // Widths change about once a minute, so they are measured once and remembered.
@@ -1181,11 +1243,11 @@ struct DeckPainter {
         let cardH = line * (showActivity ? 3 : 2) + pad
         let card = CGRect(x: (centre - cardW / 2).rounded(), y: (top - 4).rounded(), width: cardW.rounded(), height: cardH.rounded())
         let shape = Path(roundedRect: card, cornerRadius: 6)
-        ctx.fill(shape, with: .color(pal[3].opacity(0.94)))
+        ctx.fill(shape, with: .color(ui[3].opacity(0.94)))
         if state == .needsYou {
             ctx.stroke(shape, with: .color(tint.opacity(0.45 + 0.55 * pulse(0.9))), lineWidth: 2)
         } else {
-            ctx.stroke(shape, with: .color(selected ? pal[0] : pal[2]), lineWidth: selected ? 1.5 : 1)
+            ctx.stroke(shape, with: .color(selected ? ui[0] : ui[2]), lineWidth: selected ? 1.5 : 1)
         }
 
         var y = top + line / 2 - 1
@@ -1202,7 +1264,7 @@ struct DeckPainter {
         }
         if showBar {
             let track = CGRect(x: x + 7, y: y - 2.5, width: barW, height: 5)
-            ctx.fill(Path(roundedRect: track, cornerRadius: 2.5), with: .color(pal[2]))
+            ctx.fill(Path(roundedRect: track, cornerRadius: 2.5), with: .color(ui[2]))
             let used = CGRect(x: x + 7, y: y - 2.5, width: max(3, barW * session.contextFraction), height: 5)
             ctx.fill(Path(roundedRect: used, cornerRadius: 2.5), with: .color(Palette.context(session.contextFraction)))
             x += 7 + barW

@@ -87,10 +87,12 @@ struct DeckView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.controlActiveState) private var activeState
 
-    @AppStorage("deckWorld") private var worldId = DeckWorld.ship.rawValue
-    private var world: DeckWorld { DeckWorld(rawValue: worldId) ?? .ship }
-    /// The ship wears the colours you chose; the other worlds bring their own.
-    private var palette: DeckPalette { world.palette ?? DeckPalette.named(paletteId) }
+    /// Use Midnight whenever the Mac is in Dark Mode, whatever colours are chosen for the day.
+    @AppStorage("deckDarkWithSystem") private var darkWithSystem = false
+    @Environment(\.colorScheme) private var systemScheme
+    private var palette: DeckPalette {
+        DeckPalette.showing(chosen: paletteId, followSystem: darkWithSystem, systemDark: systemScheme == .dark)
+    }
     /// The system's Reduce Motion, or "Still" chosen on the bridge.
     private var reduceMotion: Bool { systemReduceMotion || motionSetting == "still" }
     private var selectedSession: AgentSession? { store.sessions.first { $0.id == selected } }
@@ -117,7 +119,7 @@ struct DeckView: View {
                 }
             }
             if selectedSession == nil, !helmOpen {
-                Text(world.hint)
+                Text("Click a crew member to talk  ·  Wheel: the bridge  ·  Bell: who needs you  ·  Drag to reorder  ·  Drop files to attach  ·  KEY explains the deck")
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(pal[2])
                     .lineLimit(1)
@@ -142,9 +144,9 @@ struct DeckView: View {
     @ViewBuilder
     private func panel(_ pal: DeckPalette) -> some View {
         if let session = selectedSession {
-            DeckChat(session: session, pal: pal, close: { selected = nil }, cycle: cycle)
+            DeckChat(session: session, pal: pal.ui, close: { selected = nil }, cycle: cycle)
         } else {
-            DeckBridge(pal: pal, close: { helmOpen = false }) { id in
+            DeckBridge(pal: pal.ui, close: { helmOpen = false }) { id in
                 helmOpen = false
                 selected = id
             }
@@ -180,7 +182,7 @@ struct DeckView: View {
                                motion: motion, selected: selected, hovered: hovered, lifted: lifted,
                                storm: storm, meow: timeline.date < meowUntil, helmHovered: helmHovered || helmOpen,
                                pace: pace, rations: shownMeters.map(\.percent), unread: store.unread, still: reduceMotion,
-                               activityLine: activityLine, rungAt: rungAt, splashAt: splashAt, ripples: ripples, world: world)
+                               activityLine: activityLine, rungAt: rungAt, splashAt: splashAt, ripples: ripples)
                 }
                 .contentShape(Rectangle())
                 .onContinuousHover { phase in
@@ -224,7 +226,7 @@ struct DeckView: View {
     }
 
     private func click(_ point: CGPoint, _ layout: DeckLayout, _ crew: [AgentSession]) {
-        if world == .ship, layout.hitsCat(point, t: reduceMotion ? 0 : Date().timeIntervalSinceReferenceDate, keeping: DeckCrew.longestWaiting(crew)) {
+        if layout.hitsCat(point, t: reduceMotion ? 0 : Date().timeIntervalSinceReferenceDate, keeping: DeckCrew.longestWaiting(crew)) {
             meowUntil = Date().addingTimeInterval(2.5)
             return
         }
@@ -242,8 +244,7 @@ struct DeckView: View {
             return
         }
         // A touch on open water leaves a ring. (It also puts the chat away, below.)
-        // On the ship that means clear of the hull; anywhere else, any empty ground.
-        if world != .ship || layout.isWater(point), layout.cell(at: point) == nil {
+        if layout.isWater(point), layout.cell(at: point) == nil {
             let now = Date()
             ripples = ripples.filter { now.timeIntervalSince($0.began) < DeckRipple.life } + [DeckRipple(at: point, began: now)]
         }
@@ -291,9 +292,11 @@ struct DeckView: View {
         let working = store.workingCount
         let needy = store.sessions.filter { $0.state == .needsYou }.count
         let providers = "\(store.sessions(for: .claude).count) CLAUDE · \(store.sessions(for: .codex).count) CODEX"
-        let status = world.status(working: working, total: store.sessions.count, pace: Format.tokens(pace).uppercased())
+        let status = store.sessions.isEmpty ? "IN PORT"
+            : working > 0 ? "UNDER WAY · \(working)/\(store.sessions.count) AT WORK · \(Format.tokens(pace).uppercased()) TOK/MIN"
+            : "AT ANCHOR · NO ACTIVE TURNS"
         return HStack(spacing: 14) {
-            Text(world.name).font(.system(size: 12, weight: .heavy, design: .monospaced)).foregroundStyle(pal[3])
+            Text("S.S. AGENTDECK").font(.system(size: 12, weight: .heavy, design: .monospaced)).foregroundStyle(pal[3])
             Text(status).foregroundStyle(pal[2])
                 .help(providers)
             Text(providers).foregroundStyle(pal[2])
@@ -303,9 +306,8 @@ struct DeckView: View {
                     .foregroundStyle(pal[0]).background(pal[3])
             }
             if storm > 0 {
-                Text("\(world.stormLabel): LIMIT NEARLY SPENT")
-                    .foregroundStyle(pal[3])
-                    .help("The weather turns once a plan limit passes 80% used.")
+                Text("STORM: LIMIT NEARLY SPENT").foregroundStyle(pal[3])
+                    .help("It rains on The Deck once a plan limit passes 80% used.")
             }
             Spacer(minLength: 8)
             ForEach(shownMeters, id: \.title) { meter in
@@ -323,19 +325,10 @@ struct DeckView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(pal[3])
                 .help("What everything on deck means")
-                .popover(isPresented: $legendOpen, arrowEdge: .bottom) { DeckLegend(pal: pal, world: world) }
+                .popover(isPresented: $legendOpen, arrowEdge: .bottom) { DeckLegend(pal: pal.ui) }
             Menu {
-                Section("World") {
-                    ForEach(DeckWorld.allCases) { option in
-                        Button(option.title + (option == world ? "  ✓" : "")) { worldId = option.rawValue }
-                    }
-                }
-                if world == .ship {
-                    Section("Ship colours") {
-                        ForEach(DeckPalette.all) { option in
-                            Button(option.name + (option.id == pal.id ? "  ✓" : "")) { paletteId = option.id }
-                        }
-                    }
+                ForEach(DeckPalette.all) { option in
+                    Button(option.name + (option.id == paletteId ? "  ✓" : "")) { paletteId = option.id }
                 }
             } label: {
                 Image(systemName: "paintpalette")
@@ -343,7 +336,7 @@ struct DeckView: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("World and colours")
+            .help("Screen colours")
         }
         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
         .lineLimit(1)
@@ -693,126 +686,8 @@ struct DeckChat: View {
 /// What each thing on deck stands for.
 struct DeckLegend: View {
     let pal: DeckPalette
-    var world = DeckWorld.ship
 
-    private var sections: [(String, [(String, String)])] {
-        switch world {
-        case .ship: return Self.ship
-        case .space: return Self.space
-        case .zoo: return Self.zoo
-        case .kitchen: return Self.kitchen
-        case .camp: return Self.camp
-        }
-    }
-
-    private static let card = ("The card", "Name, state and how long it has been in it, model, and context used. Blue: working. Orange with a pulsing edge: needs you. Green: a reply you have not opened. The bar turns yellow at 60% and red at 85%.")
-
-    private static let space: [(String, [(String, String)])] = [
-        ("THE CREW", [
-            ("At the console", "Working. The hologram is what on: a prompt for a shell command, pencil for an edit, magnifier for reading or searching, globe for the web, people for a subagent, lines for writing a reply, dots for thinking, a red cross when the last step failed."),
-            ("Waving, orange visor", "Needs you. The platform throws out orange rings."),
-            ("Adrift on a tether", "Idle. Asleep, with a dark visor, after ten minutes. A green tick for a few seconds after a turn ends."),
-            ("Green envelope", "Finished a turn you have not opened yet."),
-            ("Suit stripe", "The model: purple Fable or Mythos, orange Opus, blue Sonnet, teal Haiku or Codex."),
-        ]),
-        ("THE POD", [
-            card,
-            ("Ring round the pod", "Context used. It closes as the context fills and flashes past 80%."),
-            ("Drones in orbit", "Subagents still running, one each up to six. The tag above gives the count."),
-            ("Aerial with a red light", "Remote Control is on."),
-            ("Hourglass", hourglass),
-        ]),
-        ("THE STATION", [
-            ("Stars", "They drift faster, and stretch, with output tokens a minute across every chat."),
-            ("Fuel cells", "Plan limits, in the order of the bars above. Each drains as its limit is spent and flashes red past 80%."),
-            ("Meteors", "A plan limit is past 80%. Heavier as it nears 100%."),
-            ("The dish", "Opens the bridge: who is waiting on you, one order for all idle Claude agents, and the settings."),
-            ("The beacon", "Click it to be taken to whoever is waiting. It pulses while anyone needs you."),
-            ("The comet", "Is a comet. Poke it. Empty space can be clicked too."),
-        ]),
-    ]
-
-    private static let bubbleKey = "a prompt for a shell command, pencil for an edit, magnifier for reading or searching, globe for the web, people for a subagent, lines for writing a reply, dots for thinking, a red cross when the last step failed"
-    private static let hourglass = "An idle chat over 200k tokens, within 25 minutes of the 55 idle minutes after which Claude Code usually compacts it. A message resets it."
-    private static let models = "The model: purple Fable or Mythos, orange Opus, blue Sonnet, teal Haiku or Codex."
-
-    private static let kitchen: [(String, [(String, String)])] = [
-        ("THE CHEFS", [
-            ("Pan on the flame", "Working. The thought bubble is what on: \(bubbleKey)."),
-            ("Jumping, orange frame", "Needs you."),
-            ("Standing by", "Idle. Nodding off after ten minutes. A green tick for a few seconds after a turn ends."),
-            ("A dish on the pass", "Order up: a finished turn you have not opened yet."),
-        ]),
-        ("THE STATION", [
-            card,
-            ("Dirty plates", "Context used, one plate for each fifth started. The top one flashes past 80%."),
-            ("Cloth on the oven", models + " Grey when the model is not known."),
-            ("Mice", "Subagents still running, one each up to six. The tag above gives the count."),
-            ("Radio", "Remote Control is on."),
-            ("Kitchen timer", hourglass),
-        ]),
-        ("THE KITCHEN", [
-            ("Tickets on the rail", "They slide along as fast as output tokens a minute across every chat."),
-            ("Jars", "Plan limits, in the order of the bars above. Each empties as its limit is spent and flashes red past 80%."),
-            ("Smoke", "A plan limit is past 80%. Thicker as it nears 100%."),
-            ("The clipboard", "Opens the bridge: who is waiting on you, one order for all idle Claude agents, and the settings."),
-            ("The service bell", "Click it to be taken to whoever is waiting. It bounces while anyone needs you."),
-            ("The fly", "Is a fly. Swat it. The wall can be tapped too."),
-        ]),
-    ]
-
-    private static let camp: [(String, [(String, String)])] = [
-        ("THE CAMPERS", [
-            ("A high fire", "Working, and higher the more it is writing this minute. The thought bubble is what on: \(bubbleKey)."),
-            ("Waving a lantern", "Needs you."),
-            ("Embers", "Idle. After ten minutes the fire is out, the camper is in the tent, and there is only smoke. A green tick for a few seconds after a turn ends."),
-            ("Envelope on the tent", "Finished a turn you have not opened yet."),
-        ]),
-        ("THE PITCH", [
-            card,
-            ("The woodpile", "Context used, one log for each fifth started. The top one flashes past 80%."),
-            ("Pennant on the tent", models + " Grey when the model is not known."),
-            ("Fireflies", "Subagents still running, one each up to six. The tag above gives the count."),
-            ("Radio", "Remote Control is on."),
-            ("Hourglass", hourglass),
-        ]),
-        ("THE CAMP", [
-            ("Shooting stars", "More often the more output tokens a minute there are across every chat."),
-            ("Lamps", "Plan limits, in the order of the bars above. Each burns down as its limit is spent and flashes red past 80%."),
-            ("Rain", "A plan limit is past 80%. Heavier as it nears 100%."),
-            ("The map", "Opens the bridge: who is waiting on you, one order for all idle Claude agents, and the settings."),
-            ("The bell", "Click it to be taken to whoever is waiting. It swings while anyone needs you."),
-            ("The owl", "Is an owl. Poke it. The dark can be clicked too."),
-        ]),
-    ]
-
-    private static let zoo: [(String, [(String, String)])] = [
-        ("THE ANIMALS", [
-            ("Behind a laptop", "Working. The thought bubble is what on: a prompt for a shell command, pencil for an edit, magnifier for reading or searching, globe for the web, people for a subagent, lines for writing a reply, dots for thinking, a red cross when the last step failed."),
-            ("Jumping at the fence", "Needs you. The paddock has a pulsing orange edge."),
-            ("Ambling about", "Idle. Lying down asleep after ten minutes. A green tick for a few seconds after a turn ends."),
-            ("Envelope on the fence", "Finished a turn you have not opened yet."),
-            ("Which animal", "Only there to tell chats apart. Each chat keeps its animal; with many chats, two may share one."),
-        ]),
-        ("THE PADDOCK", [
-            card,
-            ("The trough", "Context used. It fills as the context does and flashes past 80%."),
-            ("The pennant", "The model: purple Fable or Mythos, orange Opus, blue Sonnet, teal Haiku or Codex."),
-            ("Birds overhead", "Subagents still running, one each up to six. The tag above gives the count."),
-            ("Dish", "Remote Control is on."),
-            ("Hourglass", hourglass),
-        ]),
-        ("THE ZOO", [
-            ("The train", "Runs as fast as output tokens a minute across every chat, and stops where it is when nobody is working."),
-            ("Silos", "Plan limits, in the order of the bars above. Each empties as its limit is spent and flashes red past 80%."),
-            ("Rain clouds", "A plan limit is past 80%. Heavier as it nears 100%."),
-            ("The tent", "Opens the bridge: who is waiting on you, one order for all idle Claude agents, and the settings."),
-            ("The bell", "Click it to be taken to whoever is waiting. It swings while anyone needs you."),
-            ("The balloon", "Is a balloon. Poke it. The grass can be clicked too."),
-        ]),
-    ]
-
-    private static let ship: [(String, [(String, String)])] = [
+    private static let sections: [(String, [(String, String)])] = [
         ("THE CREW", [
             ("At the desk, typing", "Working. The bubble is what on: prompt for a shell command, pencil for an edit, magnifier for reading or searching, globe for the web, gull for a subagent, lines for writing a reply, dots for thinking, a cross when the last step failed."),
             ("Waving under a !", "Needs you. The ship's cat sits on the desk of whoever has waited longest."),
@@ -842,7 +717,7 @@ struct DeckLegend: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(sections, id: \.0) { title, rows in
+                ForEach(Self.sections, id: \.0) { title, rows in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(title).font(DeckFont.title)
                         Rectangle().fill(pal[0]).frame(height: 1.5)
@@ -875,11 +750,12 @@ struct DeckBridge: View {
     @State private var listOpen = false
     @FocusState private var typing: Bool
     @AppStorage("deckPalette") private var paletteId = "classic"
-    @AppStorage("deckWorld") private var worldId = DeckWorld.ship.rawValue
     @AppStorage("deckWeather") private var weather = true
     @AppStorage("deckActivityLine") private var activityLine = true
     @AppStorage("deckSound") private var sound = true
     @AppStorage("deckMotion") private var motionSetting = "full"
+    @AppStorage("deckDarkWithSystem") private var darkWithSystem = false
+    @Environment(\.colorScheme) private var systemScheme
 
     var body: some View {
         let idle = store.sessions.filter { $0.provider == .claude && $0.state == .idle && $0.tty != nil }
@@ -932,16 +808,14 @@ struct DeckBridge: View {
                 DeckCommand("COMPACT IDLE CLAUDE", pal: pal) { store.compactIdle() }
             }
             section("THE DECK") {
-                choice("WORLD", DeckWorld.allCases.map { ($0.rawValue, $0.title.uppercased()) }, $worldId,
-                       help: "A different place altogether. Each shows the same things about the same agents; KEY says how.")
-                if worldId == DeckWorld.ship.rawValue {
-                Text("SHIP COLOURS").foregroundStyle(pal[1])
+                Text("COLOURS").foregroundStyle(pal[1])
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 6)], alignment: .leading, spacing: 6) {
                     ForEach(DeckPalette.all) { option in
                         Button { paletteId = option.id } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 0) {
-                                    ForEach([option.sea, option[3], option[2], option[0]], id: \.self) { Rectangle().fill($0) }
+                                    // Water, boards, and two of what stands on them.
+                                    ForEach(Array([option.sea, option.deck, option.rail, option.mark].enumerated()), id: \.offset) { Rectangle().fill($0.element) }
                                 }
                                 .frame(height: 14)
                                 Text(option.name.uppercased()).lineLimit(1)
@@ -955,12 +829,17 @@ struct DeckBridge: View {
                         .accessibilityAddTraits(option.id == paletteId ? .isSelected : [])
                     }
                 }
+                toggle("MIDNIGHT WHEN THE MAC IS IN DARK MODE", $darkWithSystem,
+                       help: "Switches to the Midnight colours while macOS is in Dark Mode, and back to your choice by day.")
+                if darkWithSystem, systemScheme == .dark, paletteId != DeckPalette.midnight.id {
+                    Text("The Mac is in Dark Mode, so Midnight is showing. The colours marked above come back by day.")
+                        .font(DeckFont.body).foregroundStyle(pal[1]).fixedSize(horizontal: false, vertical: true)
                 }
                 choice("MOTION", [("full", "FULL"), ("calm", "CALM"), ("still", "STILL")], $motionSetting,
-                       help: "Calm draws half as often. Still stops everything that travels.")
-                toggle("WEATHER FOLLOWS PLAN LIMITS", $weather, help: "Off keeps the weather fair. The gauges and bars still show the limits.")
+                       help: "Calm draws half as often. Still stops the sea, the rain and the ship.")
+                toggle("WEATHER FOLLOWS PLAN LIMITS", $weather, help: "Off keeps the sea fair. The casks and bars still show the limits.")
                 toggle("WHAT EACH IS DOING, ON ITS CARD", $activityLine, help: "The third line on a working station's card.")
-                toggle("BELL SOUND", $sound, help: "The bell calls up whoever is waiting on you.")
+                toggle("BELL SOUND", $sound, help: "The bell by the wheel calls up whoever is waiting on you.")
             }
             section("ALL TERMINALS · \(store.sessions.count)") {
                 DeckCommand(listOpen ? "▾ HIDE" : "▸ SHOW", pal: pal) { listOpen.toggle() }

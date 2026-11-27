@@ -146,9 +146,9 @@ enum Main {
                         // The bridge panel, with the demo crew. The store is made but never started.
                         let store = SessionStore()
                         let _ = { store.sessions = DeckDemo.sessions; store.unread = [DeckDemo.sessions[5].id] }()
-                        DeckBridge(pal: pal, close: {}, talkTo: { _ in }, scrolls: false).environment(store)
+                        DeckBridge(pal: pal.ui, close: {}, talkTo: { _ in }, scrolls: false).environment(store)
                     } else {
-                        DeckTranscript(session: session, pal: pal).modifier(DeckFrame(pal: pal))
+                        DeckTranscript(session: session, pal: pal.ui).modifier(DeckFrame(pal: pal.ui))
                     }
                 }
                 .frame(width: dims.first ?? 440, height: dims.last ?? 900)
@@ -180,19 +180,15 @@ enum Main {
                 let motion = DeckMotion()
                 motion.phase = 37
                 for frame in 0..<frames {
-                    guard let world = DeckWorld(rawValue: value("--world") ?? "ship") else {
-                        print("failed to render: no world called \(value("--world") ?? "")")
-                        exit(2)
-                    }
-                    var view = DeckCanvas(sessions: sessions, layout: DeckLayout(size: size, ids: sessions.map(\.id)),
-                                          palette: world.palette ?? DeckPalette.named(value("--palette") ?? "classic"),
+                    let view = DeckCanvas(sessions: sessions, layout: DeckLayout(size: size, ids: sessions.map(\.id)),
+                                          palette: DeckPalette.named(value("--palette") ?? "classic"),
                                           date: start.addingTimeInterval(Double(frame) / 60), motion: motion,
                                           selected: sessions.first?.id, hovered: nil, storm: Double(value("--storm") ?? "0") ?? 0, meow: true,
                                           pace: sessions.reduce(0) { $0 + ($1.usage.perMinuteOutput.suffix(2).first ?? 0) },
                                           rations: args.contains("--demo") ? [22, 64, 91] : [],
                                           unread: args.contains("--demo") ? Set(sessions.filter { $0.name == "Port the parser" }.map(\.id)) : [])
-                    view.world = world
-                    let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height))
+                        .frame(width: size.width, height: size.height)
+                    let renderer = ImageRenderer(content: view)
                     renderer.scale = 2
                     let out = URL(fileURLWithPath: args[i + 1])
                     let path = frames == 1 ? out.path

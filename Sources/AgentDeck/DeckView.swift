@@ -36,6 +36,24 @@ enum DeckCrew {
         return sessions.filter { ids.contains($0.id) }
     }
 
+    /// Everyone waiting on you, in the order the bell calls them: those who need you, longest
+    /// wait first, then finished turns you have not opened.
+    static func waiting(_ sessions: [AgentSession], unread: Set<String>) -> [AgentSession] {
+        sessions.filter { $0.state == .needsYou }.sorted { $0.statusUpdatedAt < $1.statusUpdatedAt }
+            + sessions.filter { $0.state != .needsYou && unread.contains($0.id) }
+    }
+
+    /// Who the bell calls next. Opening an unread reply takes it off the list, so "next" is
+    /// judged against the list as it stood at the last ring: whoever came after the last one
+    /// called and is still waiting, or else back to the top.
+    static func nextWaiting(_ current: [String], previous: [String], last: String?) -> String? {
+        if let last, let at = previous.firstIndex(of: last),
+           let next = previous[(at + 1)...].first(where: { current.contains($0) }) {
+            return next
+        }
+        return current.first { $0 != last } ?? current.first
+    }
+
     /// Whoever has been waiting on you longest; the ship's cat keeps them company.
     static func longestWaiting(_ sessions: [AgentSession]) -> String? {
         sessions.filter { $0.state == .needsYou }.min { $0.statusUpdatedAt < $1.statusUpdatedAt }?.id
@@ -55,10 +73,23 @@ struct DeckView: View {
     @State private var meowUntil = Date.distantPast
     @State private var motion = DeckMotion()
     @State private var legendOpen = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rungAt = Date.distantPast
+    @State private var splashAt = Date.distantPast
+    @State private var ripples: [DeckRipple] = []
+    /// Who the bell called last, and the waiting list as it stood then.
+    @State private var lastRung: String?
+    @State private var rungOrder: [String] = []
+    /// Set on the bridge. Weather off keeps the sea fair whatever the limits say.
+    @AppStorage("deckWeather") private var weather = true
+    @AppStorage("deckActivityLine") private var activityLine = true
+    @AppStorage("deckSound") private var sound = true
+    @AppStorage("deckMotion") private var motionSetting = "full"
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.controlActiveState) private var activeState
 
     private var palette: DeckPalette { DeckPalette.named(paletteId) }
+    /// The system's Reduce Motion, or "Still" chosen on the bridge.
+    private var reduceMotion: Bool { systemReduceMotion || motionSetting == "still" }
     private var selectedSession: AgentSession? { store.sessions.first { $0.id == selected } }
     private var hoveredSession: AgentSession? { store.sessions.first { $0.id == hovered } }
 
@@ -83,7 +114,7 @@ struct DeckView: View {
                 }
             }
             if selectedSession == nil, !helmOpen {
-                Text("Click a crew member to talk  ·  Drag to reorder  ·  Drop files to attach  ·  Double-click for the terminal  ·  KEY explains the deck")
+                Text("Click a crew member to talk  ·  Wheel: the bridge  ·  Bell: who needs you  ·  Drag to reorder  ·  Drop files to attach  ·  KEY explains the deck")
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(pal[2])
                     .lineLimit(1)
@@ -92,7 +123,7 @@ struct DeckView: View {
                     .background(pal[0])
             }
         }
-        .background(pal[1])
+        .background(pal.sea)
         .navigationTitle("The Deck")
         // `--deck-talk` opens with the first crew member's chat showing; used when checking layouts.
         .onChange(of: selected, initial: true) {
@@ -110,7 +141,7 @@ struct DeckView: View {
         if let session = selectedSession {
             DeckChat(session: session, pal: pal, close: { selected = nil }, cycle: cycle)
         } else {
-            DeckHelm(pal: pal, close: { helmOpen = false }) { id in
+            DeckBridge(pal: pal, close: { helmOpen = false }) { id in
                 helmOpen = false
                 selected = id
             }
@@ -140,11 +171,13 @@ struct DeckView: View {
                 // half that at anchor in fair weather, or beside another app. With Reduce Motion
                 // on nothing travels, and the scene only keeps up with what the crew are doing.
                 let lively = store.workingCount > 0 || storm > 0
-                TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : activeState == .inactive || !lively ? 1.0 / 30 : 1.0 / 60)) { timeline in
+                let calm = activeState == .inactive || !lively || motionSetting == "calm"
+                TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : calm ? 1.0 / 30 : 1.0 / 60)) { timeline in
                     DeckCanvas(sessions: crew, layout: layout, palette: pal, date: timeline.date,
                                motion: motion, selected: selected, hovered: hovered, lifted: lifted,
                                storm: storm, meow: timeline.date < meowUntil, helmHovered: helmHovered || helmOpen,
-                               pace: pace, rations: shownMeters.map(\.percent), unread: store.unread, still: reduceMotion)
+                               pace: pace, rations: shownMeters.map(\.percent), unread: store.unread, still: reduceMotion,
+                               activityLine: activityLine, rungAt: rungAt, splashAt: splashAt, ripples: ripples)
                 }
                 .contentShape(Rectangle())
                 .onContinuousHover { phase in
@@ -197,9 +230,38 @@ struct DeckView: View {
             helmOpen.toggle()
             return
         }
+        if layout.hitsBell(point) {
+            ringBell()
+            return
+        }
+        if layout.hitsWhale(point, t: Date().timeIntervalSinceReferenceDate), !reduceMotion {
+            splashAt = Date()
+            return
+        }
+        // A touch on open water leaves a ring. (It also puts the chat away, below.)
+        if layout.isWater(point), layout.cell(at: point) == nil {
+            let now = Date()
+            ripples = ripples.filter { now.timeIntervalSince($0.began) < DeckRipple.life } + [DeckRipple(at: point, began: now)]
+        }
         // Clicking open water puts the chat away.
         selected = layout.cell(at: point)
         helmOpen = false
+    }
+
+    /// The bell calls up whoever is waiting: first those who need you, longest wait first, then
+    /// replies you have not opened. Rung again, it moves on to the next.
+    private func ringBell() {
+        rungAt = Date()
+        if sound { NSSound(named: "Glass")?.play() }
+        let waiting = DeckCrew.waiting(store.sessions, unread: store.unread).map(\.id)
+        guard let next = DeckCrew.nextWaiting(waiting, previous: rungOrder, last: lastRung) else {
+            lastRung = nil
+            return
+        }
+        rungOrder = waiting
+        lastRung = next
+        helmOpen = false
+        selected = next
     }
 
     private func cycle(_ step: Int) {
@@ -216,6 +278,7 @@ struct DeckView: View {
 
     /// How close the nearest plan limit is: fair below 80% used, a full storm at 100%.
     private var storm: Double {
+        guard weather else { return 0 }
         let worst = shownMeters.map(\.percent).max() ?? 0
         return min(1, max(0, (worst - 80) / 20))
     }
@@ -355,7 +418,7 @@ struct DeckFrame: ViewModifier {
             .background(pal[3])
             .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 1.5).padding(5))
             .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 3))
-            .environment(\.colorScheme, .light)
+            .environment(\.colorScheme, pal.dark ? .dark : .light)
     }
 }
 
@@ -639,8 +702,10 @@ struct DeckLegend: View {
             ("Speed and wake", "Output tokens a minute across every chat. At anchor when nobody is working."),
             ("Casks at the bow", "Plan limits, in the order of the bars above (the three nearest to spent, when there are more). Each drains as its limit is spent and flickers past 80%."),
             ("Rain", "A plan limit is past 80%. Heavier as it nears 100%."),
-            ("The wheel", "Opens the helm: every live terminal in one list, and one order for all idle Claude agents."),
-            ("The whale", "Is a whale."),
+            ("The wheel", "Opens the bridge: who is waiting on you, one order for all idle Claude agents, and the Deck's colours, motion, weather and sound."),
+            ("The bell", "Click it to be taken to whoever is waiting: those who need you first, longest wait first, then unopened replies. It sways while anyone needs you."),
+            ("The whale", "Is a whale. Poke it."),
+            ("Open water", "Click it."),
         ]),
     ]
 
@@ -667,77 +732,172 @@ struct DeckLegend: View {
     }
 }
 
-/// The ship's wheel: everyone at once.
-struct DeckHelm: View {
+/// The bridge, behind the ship's wheel: who is waiting, orders for all hands, and how the
+/// Deck itself looks and behaves.
+struct DeckBridge: View {
     @Environment(SessionStore.self) private var store
     let pal: DeckPalette
     let close: () -> Void
     let talkTo: (String) -> Void
+    /// A scroll view draws nothing in an offscreen render, so the render lays the sections out bare.
+    var scrolls = true
     @State private var order = ""
+    @State private var listOpen = false
     @FocusState private var typing: Bool
+    @AppStorage("deckPalette") private var paletteId = "classic"
+    @AppStorage("deckWeather") private var weather = true
+    @AppStorage("deckActivityLine") private var activityLine = true
+    @AppStorage("deckSound") private var sound = true
+    @AppStorage("deckMotion") private var motionSetting = "full"
 
     var body: some View {
         let idle = store.sessions.filter { $0.provider == .claude && $0.state == .idle && $0.tty != nil }
-        let needy = store.sessions.filter { $0.state == .needsYou }
+        let waiting = DeckCrew.waiting(store.sessions, unread: store.unread)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("THE HELM · LIVE TERMINALS").font(DeckFont.title)
+                Text("THE BRIDGE").font(DeckFont.title)
                 Spacer(minLength: 8)
                 Button("✕", action: close).buttonStyle(.plain).font(DeckFont.title).help("Close (Esc)").accessibilityLabel("Close panel")
             }
             Rectangle().fill(pal[0]).frame(height: 1.5)
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(store.sessions) { session in
-                        Button {
-                            talkTo(session.id)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(session.state == .needsYou ? "!" : session.state == .working ? "▶" : "·")
-                                    .font(DeckFont.title).frame(width: 14)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(session.displayTitle).font(DeckFont.body.weight(.semibold)).lineLimit(1)
-                                    Text("\(session.provider.title) · \(session.state.label) · \(Format.modelName(session.info.model)) · \(Format.tokens(session.usage.outputLastHour)) out this hour")
-                                        .font(DeckFont.label).foregroundStyle(pal[1]).lineLimit(1)
+            if scrolls { ScrollView { sections(idle: idle, waiting: waiting) } } else { sections(idle: idle, waiting: waiting) }
+        }
+        .font(DeckFont.label)
+        .modifier(DeckFrame(pal: pal))
+        // Esc closes the panel wherever the focus is, not only from the order field.
+        .onExitCommand(perform: close)
+    }
+
+    private func sections(idle: [AgentSession], waiting: [AgentSession]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            section("WAITING ON YOU") {
+                if waiting.isEmpty {
+                    Text("All quiet. Nobody needs you and every reply has been opened.").font(DeckFont.body).foregroundStyle(pal[1])
+                }
+                ForEach(waiting) { row($0) }
+            }
+            section("ALL HANDS") {
+                HStack(alignment: .bottom, spacing: 6) {
+                    Text("▶").font(DeckFont.body).foregroundStyle(pal[1]).padding(.bottom, 1)
+                    Group {
+                    // Typed orders are messages: hidden as they are typed in Privacy Mode.
+                    if store.privacyMode {
+                        SecureField("Order for \(idle.count) idle Claude agents…", text: $order)
+                    } else {
+                        TextField("Order for \(idle.count) idle Claude agents…", text: $order, axis: .vertical)
+                            .lineLimit(1...4)
+                    }
+                }
+                .textFieldStyle(.plain)
+                .font(DeckFont.body)
+                .focused($typing)
+                .onSubmit(send)
+                .onKeyPress(.escape) { close(); return .handled }
+                DeckCommand("SEND TO \(idle.count)", pal: pal, action: send)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 1.5))
+                DeckCommand("COMPACT IDLE CLAUDE", pal: pal) { store.compactIdle() }
+            }
+            section("THE DECK") {
+                Text("COLOURS").foregroundStyle(pal[1])
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 6)], alignment: .leading, spacing: 6) {
+                    ForEach(DeckPalette.all) { option in
+                        Button { paletteId = option.id } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 0) {
+                                    ForEach([option.sea, option[3], option[2], option[0]], id: \.self) { Rectangle().fill($0) }
                                 }
-                                Spacer(minLength: 0)
+                                .frame(height: 14)
+                                Text(option.name.uppercased()).lineLimit(1)
                             }
+                            .padding(4)
+                            .overlay(Rectangle().strokeBorder(pal[0], lineWidth: option.id == paletteId ? 2.5 : 1))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(option.name)
+                        .accessibilityAddTraits(option.id == paletteId ? .isSelected : [])
                     }
+                }
+                choice("MOTION", [("full", "FULL"), ("calm", "CALM"), ("still", "STILL")], $motionSetting,
+                       help: "Calm draws half as often. Still stops the sea, the rain and the ship.")
+                toggle("WEATHER FOLLOWS PLAN LIMITS", $weather, help: "Off keeps the sea fair. The casks and bars still show the limits.")
+                toggle("WHAT EACH IS DOING, ON ITS CARD", $activityLine, help: "The third line on a working station's card.")
+                toggle("BELL SOUND", $sound, help: "The bell by the wheel calls up whoever is waiting on you.")
+            }
+            section("ALL TERMINALS · \(store.sessions.count)") {
+                DeckCommand(listOpen ? "▾ HIDE" : "▸ SHOW", pal: pal) { listOpen.toggle() }
+                if listOpen {
+                    ForEach(store.sessions) { row($0) }
                     if store.sessions.isEmpty {
                         Text("No crew aboard.").font(DeckFont.body).foregroundStyle(pal[1])
                     }
                 }
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
-            HStack(alignment: .bottom, spacing: 6) {
-                Text("▶").font(DeckFont.body).foregroundStyle(pal[1]).padding(.bottom, 1)
-                TextField("Order for \(idle.count) idle Claude agents…", text: $order, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(DeckFont.body)
-                    .lineLimit(1...4)
-                    .focused($typing)
-                    .onSubmit(send)
-                    .onKeyPress(.escape) { close(); return .handled }
-                DeckCommand("SEND TO \(idle.count)", pal: pal, action: send)
-            }
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 1.5))
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).fontWeight(.heavy)
+            content()
+        }
+    }
 
-            HStack(spacing: 5) {
-                DeckCommand("COMPACT IDLE CLAUDE", pal: pal) { store.compactIdle() }
-                if let first = needy.first {
-                    DeckCommand("WHO NEEDS ME?", pal: pal) { talkTo(first.id) }
+    private func row(_ session: AgentSession) -> some View {
+        Button {
+            talkTo(session.id)
+        } label: {
+            HStack(spacing: 8) {
+                Text(session.state == .needsYou ? "!" : session.state == .working ? "▶" : store.unread.contains(session.id) ? "✉" : "·")
+                    .font(DeckFont.title).frame(width: 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(session.displayTitle).font(DeckFont.body.weight(.semibold)).lineLimit(1)
+                    Text("\(session.provider.title) · \(session.state.label) \(Format.elapsed(since: session.statusUpdatedAt)) · \(Format.modelName(session.info.model)) · \(Format.tokens(session.usage.outputLastHour)) out this hour")
+                        .font(DeckFont.label).foregroundStyle(pal[1]).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
+            .contentShape(Rectangle())
         }
-        .font(DeckFont.label)
-        .modifier(DeckFrame(pal: pal))
-        .onAppear { DispatchQueue.main.async { typing = true } }
+        .buttonStyle(.plain)
+    }
+
+    private func toggle(_ title: String, _ value: Binding<Bool>, help: String) -> some View {
+        Button { value.wrappedValue.toggle() } label: {
+            HStack(spacing: 7) {
+                Text(value.wrappedValue ? "■" : "□").font(DeckFont.title)
+                Text(title)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(title)
+        .accessibilityValue(value.wrappedValue ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+    }
+
+    private func choice(_ title: String, _ options: [(id: String, name: String)], _ value: Binding<String>, help: String) -> some View {
+        HStack(spacing: 6) {
+            Text(title).foregroundStyle(pal[1])
+            ForEach(options, id: \.id) { option in
+                Button(option.name) { value.wrappedValue = option.id }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .foregroundStyle(value.wrappedValue == option.id ? pal[3] : pal[0])
+                    .background(value.wrappedValue == option.id ? pal[0] : .clear)
+                    .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 1))
+                    .accessibilityAddTraits(value.wrappedValue == option.id ? .isSelected : [])
+            }
+        }
+        .help(help)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title.capitalized)
     }
 
     private func send() {

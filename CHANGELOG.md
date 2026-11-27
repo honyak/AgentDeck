@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.11.0
+
+- Four more Deck themes, eight in all.
+- The ship's wheel opens the bridge: who is waiting, an all-hands order, and Deck settings. The bell takes you to whoever is waiting.
+
 ## 0.10.0
 
 - New Usage tab: Claude Code tokens over 7, 30 or 90 days by day, folder and model, with a list of what is worth changing.

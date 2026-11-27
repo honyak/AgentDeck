@@ -142,6 +142,11 @@ enum Main {
                         VStack(alignment: .leading, spacing: 10) { ActivityTranscript(session: session) }
                             .padding(16).frame(maxHeight: .infinity, alignment: .top)
                             .background(Color(nsColor: .windowBackgroundColor))
+                    } else if args.contains("--bridge") {
+                        // The bridge panel, with the demo crew. The store is made but never started.
+                        let store = SessionStore()
+                        let _ = { store.sessions = DeckDemo.sessions; store.unread = [DeckDemo.sessions[5].id] }()
+                        DeckBridge(pal: pal, close: {}, talkTo: { _ in }, scrolls: false).environment(store)
                     } else {
                         DeckTranscript(session: session, pal: pal).modifier(DeckFrame(pal: pal))
                     }

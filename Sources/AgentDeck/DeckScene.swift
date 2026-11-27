@@ -1,17 +1,32 @@
 import SwiftUI
 
-/// Four shades, darkest first, in the manner of an old handheld screen.
+/// Four shades for everything aboard, ink first and the deck last, in the manner of an old
+/// handheld screen, plus the colours of the water, which a theme may choose separately.
 struct DeckPalette: Identifiable, Equatable {
     let id: String
     let name: String
     let shades: [Color]
+    /// Open water, the swell and crests on it, and foam and glints.
+    let sea: Color
+    let crest: Color
+    let foam: Color
+    /// The deck is dark and the ink light, so panels use the dark control style.
+    let dark: Bool
+    /// What darkens: the ship's shadow on the water and a heavy sky. The ink does this on a
+    /// light theme, but on a dark one the ink is the lightest colour there is.
+    var shadow: Color { dark ? .black : shades[0] }
 
     subscript(_ shade: Int) -> Color { shades[min(max(shade, 0), 3)] }
 
-    private static func make(_ id: String, _ name: String, _ hex: [Int]) -> DeckPalette {
-        DeckPalette(id: id, name: name, shades: hex.map {
-            Color(red: Double(($0 >> 16) & 0xff) / 255, green: Double(($0 >> 8) & 0xff) / 255, blue: Double($0 & 0xff) / 255)
-        })
+    private static func colour(_ hex: Int) -> Color {
+        Color(red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255, blue: Double(hex & 0xff) / 255)
+    }
+
+    /// `water` is sea, crest, foam. Without it the water takes the two middle shades, as the first themes did.
+    private static func make(_ id: String, _ name: String, _ hex: [Int], water: [Int]? = nil, dark: Bool = false) -> DeckPalette {
+        let w = water ?? [hex[1], hex[2], hex[3]]
+        return DeckPalette(id: id, name: name, shades: hex.map(colour), sea: colour(w[0]), crest: colour(w[1]),
+                           foam: colour(w[2]), dark: dark)
     }
 
     static let all: [DeckPalette] = [
@@ -19,6 +34,11 @@ struct DeckPalette: Identifiable, Equatable {
         make("harbor", "Harbor Blue", [0x0b1a2e, 0x26466d, 0x6fa8c7, 0xeaf6ff]),
         make("pocket", "Pocket Grey", [0x1e1e1e, 0x5a5a55, 0xa6a69c, 0xe6e6da]),
         make("amber", "Amber", [0x2b1700, 0x7a4a00, 0xe09a1f, 0xffe7a6]),
+        // Full colour: a wooden deck on blue water.
+        make("tropic", "Tropic", [0x2b1d14, 0x8a5a33, 0xd9b77e, 0xf6e7c4], water: [0x1f8fb0, 0x6fcbe0, 0xffffff]),
+        make("daylight", "Daylight", [0x1f2933, 0x6b7785, 0xc9d2dc, 0xfbfcfd], water: [0x8fc3e3, 0x5f9fc8, 0xffffff]),
+        make("sunset", "Sunset", [0x2d1b3d, 0x8b3a62, 0xf2a65a, 0xffe8c9], water: [0x4a2f6b, 0xd9647f, 0xffd9a0]),
+        make("night", "Night Watch", [0xe6e9ff, 0x9aa3d6, 0x3a4170, 0x1b1f3b], water: [0x0a0d1f, 0x2a3160, 0x9aa3d6], dark: true),
     ]
 
     static func named(_ id: String) -> DeckPalette { all.first { $0.id == id } ?? all[0] }
@@ -120,6 +140,36 @@ struct DeckLayout {
         return x >= hullL + 3 && x <= hullL + 27 && abs(y - mid) <= 12
     }
 
+    /// The ship's bell hangs by the wheel.
+    var bell: (x: Int, y: Int) { (hullL + 10, (hullTop + hullBottom) / 2 - 27) }
+
+    func hitsBell(_ point: CGPoint) -> Bool {
+        let x = Int(point.x / scale), y = Int(point.y / scale)
+        return x >= bell.x - 3 && x <= bell.x + 12 && y >= bell.y - 3 && y <= bell.y + 11
+    }
+
+    /// Where the whale is, if it is passing: about once a minute, in the open water above the ship.
+    func whale(at t: Double) -> (x: Double, y: Double)? {
+        guard hullTop >= 20 else { return nil }
+        let u = t.truncatingRemainder(dividingBy: 55) / 55
+        guard u < 0.45 else { return nil }
+        return (Double(vw + 20) - u / 0.45 * Double(vw + 60), Double(hullTop / 2 - 1))
+    }
+
+    func hitsWhale(_ point: CGPoint, t: Double) -> Bool {
+        guard let w = whale(at: t) else { return false }
+        let x = Double(point.x / scale), y = Double(point.y / scale)
+        return x >= w.x - 3 && x <= w.x + 19 && y >= w.y - 6 && y <= w.y + 8
+    }
+
+    /// True over open water, clear of the hull.
+    func isWater(_ point: CGPoint) -> Bool {
+        let x = Int(point.x / scale), y = Int(point.y / scale)
+        guard y >= hullTop - 3, y < hullBottom + 6 else { return true }
+        let e = edges(min(max(y, hullTop), hullBottom - 1))
+        return x < e.l - 4 || x > e.r + 4
+    }
+
     /// Left and right edge of the deck on row `y`: a rounded stern and a pointed bow.
     func edges(_ y: Int) -> (l: Int, r: Int) {
         let half = Double(hullBottom - hullTop) / 2
@@ -158,6 +208,13 @@ final class DeckMotion {
     }
 }
 
+/// A touch on the water, for the ring it leaves.
+struct DeckRipple: Equatable {
+    static let life = 1.4
+    let at: CGPoint
+    let began: Date
+}
+
 /// The ship, drawn fresh each frame from the sessions. Only `DeckMotion` keeps state.
 struct DeckCanvas: View {
     let sessions: [AgentSession]
@@ -182,6 +239,11 @@ struct DeckCanvas: View {
     /// Reduce Motion: nothing travels. The sea, rain and ship hold still and only the
     /// crew's own small animations and the state they show carry on.
     var still = false
+    var activityLine = true
+    /// When the bell was last rung and the whale last poked, and where the water was touched.
+    var rungAt = Date.distantPast
+    var splashAt = Date.distantPast
+    var ripples: [DeckRipple] = []
 
     var body: some View {
         Canvas(opaque: true, rendersAsynchronously: false) { ctx, size in
@@ -192,9 +254,14 @@ struct DeckCanvas: View {
             if still { motion.speed = speed; motion.storm = storm; motion.last = date }
             else { motion.advance(to: date, speed: speed, storm: storm) }
             DeckPainter(ctx: ctx, layout: layout, pal: palette, t: date.timeIntervalSinceReferenceDate,
-                        phase: motion.phase, way: min(1, motion.speed / 30), storm: motion.storm, still: still)
+                        phase: motion.phase, way: min(1, motion.speed / 30), storm: motion.storm, still: still,
+                        activityLine: activityLine)
                 .paint(sessions: sessions, size: size, selected: selected, hovered: hovered, now: date,
-                       lifted: lifted, meow: meow, helmHovered: helmHovered, rations: rations, unread: unread)
+                       lifted: lifted, meow: meow, helmHovered: helmHovered, rations: rations, unread: unread,
+                       // The swing dies away over a second and a half.
+                       rung: max(0, 1 - date.timeIntervalSince(rungAt) / 1.5),
+                       splash: date.timeIntervalSince(splashAt) < 1.3 ? date.timeIntervalSince(splashAt) / 1.3 : nil,
+                       ripples: ripples)
         }
     }
 }
@@ -212,6 +279,8 @@ struct DeckPainter {
     var way = 0.0
     var storm = 0.0
     var still = false
+    /// Whether a working station's card carries a third line saying what it is doing.
+    var activityLine = true
 
     /// The clock everything that travels runs on. It stops with Reduce Motion.
     private var glide: Double { still ? 0 : t }
@@ -286,6 +355,16 @@ struct DeckPainter {
         ctx.fill(Path(rect), with: .color(pal[shade].opacity(min(1, max(0, opacity)))))
     }
 
+    /// Whole pixels of foam: spray thrown up from the water.
+    private func spray(_ x: Int, _ y: Int, _ w: Int, _ h: Int) {
+        ctx.fill(Path(pixelRect(x, y, w, h)), with: .color(pal.foam))
+    }
+
+    /// Water colours are not among the four shades.
+    private func wash(_ rect: CGRect, _ color: Color, _ opacity: Double = 1) {
+        ctx.fill(Path(rect), with: .color(color.opacity(min(1, max(0, opacity)))))
+    }
+
     /// -1...1, `hz` times a second. `offset` is a fraction of a cycle.
     private func swing(_ hz: Double, _ offset: Double = 0) -> Double { sin((glide * hz + offset) * 2 * .pi) }
 
@@ -321,16 +400,22 @@ struct DeckPainter {
 
     func paint(sessions: [AgentSession], size: CGSize, selected: String?, hovered: String?, now: Date,
                lifted: (id: String, at: CGPoint)? = nil, meow: Bool = false, helmHovered: Bool = false,
-               rations: [Double] = [], unread: Set<String> = []) {
+               rations: [Double] = [], unread: Set<String> = [], rung: Double = 0, splash: Double? = nil,
+               ripples: [DeckRipple] = []) {
         let everything = Path(CGRect(origin: .zero, size: size))
-        ctx.fill(everything, with: .color(pal[1]))
+        ctx.fill(everything, with: .color(pal.sea))
         sea()
-        whale()
-        if storm > 0 { ctx.fill(everything, with: .color(pal[0].opacity(0.16 * storm))) }   // a heavy sky darkens the water
+        for mark in ripples where !still {
+            ripple(at: mark.at, age: now.timeIntervalSince(mark.began) / DeckRipple.life)
+        }
+        whale(splash: splash)
+        if storm > 0 { ctx.fill(everything, with: .color(pal.shadow.opacity(0.16 * storm))) }   // a heavy sky darkens the water
         // The ship rides the swell, and everything aboard rides with it.
         let ship = moved(0, swing(0.16) * (0.35 + 1.1 * storm))
         ship.wake()
         ship.hull(helmHovered: helmHovered, rations: rations)
+        // Rung, the bell swings hard; otherwise it sways for as long as someone is waiting on you.
+        ship.bell(swing: max(rung, sessions.contains { $0.state == .needsYou } ? 0.3 : 0))
         rain()                                                         // under the crew, so labels stay clean
         for (i, session) in sessions.enumerated() where i < layout.cells.count {
             ship.station(session, layout.cells[i], selected: session.id == selected, hovered: session.id == hovered,
@@ -380,7 +465,7 @@ struct DeckPainter {
                 var newest = Path()
                 newest.move(to: CGPoint(x: x * s, y: y * s))
                 newest.addLine(to: CGPoint(x: (x - length * slant) * s, y: (y + length) * s))
-                ctx.stroke(newest, with: .color(pal[2].opacity(0.7 * (amount - Double(count - 1)))),
+                ctx.stroke(newest, with: .color(pal.crest.opacity(0.7 * (amount - Double(count - 1)))),
                            style: StrokeStyle(lineWidth: max(1, s * 0.6), lineCap: .round))
             } else if close {
                 near.move(to: CGPoint(x: x * s, y: y * s))
@@ -391,8 +476,8 @@ struct DeckPainter {
             }
         }
         let weight = min(1, 0.35 + storm)
-        ctx.stroke(far, with: .color(pal[2].opacity(0.5 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.45), lineCap: .round))
-        ctx.stroke(near, with: .color(pal[2].opacity(0.95 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.7), lineCap: .round))
+        ctx.stroke(far, with: .color(pal.crest.opacity(0.5 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.45), lineCap: .round))
+        ctx.stroke(near, with: .color(pal.crest.opacity(0.95 * weight)), style: StrokeStyle(lineWidth: max(1, s * 0.7), lineCap: .round))
     }
 
     /// Two layers of water. Long bands of swell drift by slowly underneath; small crests
@@ -420,7 +505,7 @@ struct DeckPainter {
             }
         }
         for index in 0..<Self.levels where !swell[index].isEmpty {
-            ctx.fill(swell[index], with: .color(pal[2].opacity(opacity(index) * min(0.5, 0.32 * (1 + storm * 0.5)))))
+            ctx.fill(swell[index], with: .color(pal.crest.opacity(opacity(index) * min(0.5, 0.32 * (1 + storm * 0.5)))))
         }
 
         let shift = Int(scroll.rounded(.down))
@@ -449,8 +534,8 @@ struct DeckPainter {
             }
         }
         for index in 0..<Self.levels {
-            if !crests[index].isEmpty { ctx.fill(crests[index], with: .color(pal[2].opacity(opacity(index)))) }
-            if !glints[index].isEmpty { ctx.fill(glints[index], with: .color(pal[3].opacity(opacity(index)))) }
+            if !crests[index].isEmpty { ctx.fill(crests[index], with: .color(pal.crest.opacity(opacity(index)))) }
+            if !glints[index].isEmpty { ctx.fill(glints[index], with: .color(pal.foam.opacity(opacity(index)))) }
         }
     }
 
@@ -462,20 +547,67 @@ struct DeckPainter {
         ".02222222222200.",
     ]
 
-    /// Swims past in the open water above the ship about once a minute.
-    private func whale() {
-        guard layout.hullTop >= 20 else { return }
-        guard !still else { return }
-        let u = t.truncatingRemainder(dividingBy: 55) / 55
-        guard u < 0.45 else { return }
-        let (p, x, y) = at(Double(layout.vw + 20) - u / 0.45 * Double(layout.vw + 60),
-                           Double(layout.hullTop / 2 - 1) + swing(0.4) * 0.7)
+    /// Swims past in the open water above the ship about once a minute. Poked, it sends up a
+    /// tall spout: `splash` runs from 0 to 1 over the life of one.
+    private func whale(splash: Double? = nil) {
+        guard !still, let place = layout.whale(at: t) else { return }
+        let (p, x, y) = at(place.x, place.y + swing(0.4) * 0.7)
         p.sprite(Self.whaleRows, x, y)
+        if let splash, splash < 1 {
+            let rise = sin(.pi * min(1, splash * 1.4)) * 9
+            for i in 0..<Int(rise.rounded()) {
+                let spout = p.faded(1 - splash * splash)
+                spout.spray(x + 3, y - 2 - i, 1, 1)
+                if i > 3 { spout.spray(x + 2 - (i - 3) / 2, y - 2 - i, 1, 1); spout.spray(x + 4 + (i - 3) / 2, y - 2 - i, 1, 1) }
+            }
+            return
+        }
         // It blows every five seconds: the spout climbs and thins out.
         let blow = t.truncatingRemainder(dividingBy: 5) / 1.6
         if blow < 1 {
             let spout = p.moved(0, -blow * 3).faded(min(1, blow * 6) * (1 - blow * blow))
-            spout.px(x + 3, y - 2, 1, 2, 3); spout.px(x + 2, y - 4, 1, 1, 3); spout.px(x + 4, y - 4, 1, 1, 3)
+            spout.spray(x + 3, y - 2, 1, 2); spout.spray(x + 2, y - 4, 1, 1); spout.spray(x + 4, y - 4, 1, 1)
+        }
+    }
+
+    /// A ring spreading from where the water was touched. `age` runs from 0 to 1.
+    private func ripple(at point: CGPoint, age: Double) {
+        let cx = Double(point.x / s), cy = Double(point.y / s)
+        for ring in 0..<2 {
+            let a = age - Double(ring) * 0.22
+            guard a > 0, a < 1 else { continue }
+            let radius = 2 + a * 11
+            var path = Path()
+            for step in 0..<16 {
+                let angle = Double(step) / 16 * 2 * .pi
+                path.addRect(soft(cx + cos(angle) * radius, cy + sin(angle) * radius * 0.55, 1.5, 1))
+            }
+            ctx.fill(path, with: .color(pal.foam.opacity((1 - a) * 0.9)))
+        }
+    }
+
+    private static let bellRows = [
+        "...000...",
+        "..02220..",
+        "..02320..",
+        ".0223220.",
+        ".0222220.",
+        "000000000",
+    ]
+
+    /// The ship's bell. It sways while someone is waiting on you and swings hard when rung.
+    private func bell(swing amount: Double) {
+        let place = layout.bell
+        px(place.x + 4, place.y - 3, 1, 3, 0)                         // the bracket it hangs from
+        px(place.x + 2, place.y - 4, 5, 1, 0)
+        let lean = swing(amount > 0.5 ? 3.2 : 1.1) * amount * 2.2
+        let (p, x, y) = at(Double(place.x) + lean, Double(place.y))
+        p.sprite(Self.bellRows, x, y)
+        let (c, cx, cy) = at(Double(place.x + 4) - lean * 0.9, Double(place.y + 6))
+        c.px(cx, cy, 1, 2, 0)                                           // the clapper lags behind
+        if amount > 0.5 {                                               // rung: marks either side, which also show when nothing may move
+            let ring = faded(min(1, (amount - 0.5) * 2.5))
+            for (dx, dy) in [(-3, 1), (-4, 3), (-3, 5), (11, 1), (12, 3), (11, 5)] { ring.px(place.x + dx, place.y + dy, 1, 1, 0) }
         }
     }
 
@@ -492,15 +624,15 @@ struct DeckPainter {
             let alpha = strength * max(0, 1 - astern / reach) * min(1, astern * 2)
             guard alpha > 0.02 else { continue }
             let x = Double(layout.hullL - 8) - astern * 12
-            fill(soft(x, Double(layout.hullTop + 3) - astern * 3, 6, 1), 3, alpha)
-            fill(soft(x, Double(layout.hullBottom - 2) + astern * 3, 6, 1), 3, alpha)
-            fill(soft(x + 3, mid + swing(0.5, Self.foamStreak(place: k, phase: phase) * 0.37) * 5, 4, 1), 2, alpha)
+            wash(soft(x, Double(layout.hullTop + 3) - astern * 3, 6, 1), pal.foam, alpha)
+            wash(soft(x, Double(layout.hullBottom - 2) + astern * 3, 6, 1), pal.foam, alpha)
+            wash(soft(x + 3, mid + swing(0.5, Self.foamStreak(place: k, phase: phase) * 0.37) * 5, 4, 1), pal.crest, alpha)
         }
         let tip = Double(layout.hullR + DeckLayout.bowLen + 2)
         for i in 0..<3 {
             let x = tip - Double(i) * 5 + swing(1.4, Double(i) * 0.3) * 0.9
-            fill(soft(x, mid - 4 - Double(i) * 4, 2, 1), 3, strength)
-            fill(soft(x, mid + 3 + Double(i) * 4, 2, 1), 3, strength)
+            wash(soft(x, mid - 4 - Double(i) * 4, 2, 1), pal.foam, strength)
+            wash(soft(x, mid + 3 + Double(i) * 4, 2, 1), pal.foam, strength)
         }
     }
 
@@ -548,7 +680,7 @@ struct DeckPainter {
         // A soft shadow on the water, so the ship sits on the sea rather than in it.
         var shadow = ctx
         shadow.translateBy(x: 3 * s, y: 4 * s)
-        shadow.fill(outline, with: .color(pal[0].opacity(0.22)))
+        shadow.fill(outline, with: .color(pal.shadow.opacity(0.22)))
         ctx.fill(outline, with: .color(pal[0]))
         var rails = Path(), boards = Path(), seams = Path()
         for y in top..<bottom {
@@ -1006,7 +1138,9 @@ struct DeckPainter {
         }()
         let dim = pal[0].opacity(0.78)
         let titleText = Text(session.displayTitle).font(.system(size: size, weight: .semibold)).foregroundColor(pal[0])
-        let pillText = Text(word).font(.system(size: small, weight: .bold)).foregroundColor(.white)
+        // The neutral pill is a palette shade, so its words take the deck's colour; the others are white on colour.
+        let neutral = state == .idle && !unread || { if case .other = state { return true } else { return false } }()
+        let pillText = Text(word).font(.system(size: small, weight: .bold)).foregroundColor(neutral ? pal[3] : .white)
         let modelText = Text(Format.modelName(session.info.model)).font(.system(size: small, weight: .medium)).foregroundColor(dim)
         let percentText = Text(session.contextPercent).font(.system(size: small, weight: .medium).monospacedDigit()).foregroundColor(dim)
         let activityText = state == .working ? session.info.currentActivity.map {
@@ -1032,7 +1166,7 @@ struct DeckPainter {
         if rowWidth() > inner { showBar = false }
         let rowW = rowWidth()
         let titleW = min(inner, width("t", session.displayTitle, titleText))
-        let showActivity = activityText != nil && line * 3 + pad <= room
+        let showActivity = activityLine && activityText != nil && line * 3 + pad <= room
         let activityW = showActivity ? min(inner, width("a", String(session.info.currentActivity?.prefix(120) ?? ""), activityText!)) : 0
         let cardW = min(cellW - 6, max(titleW, rowW, activityW) + 16)
         let cardH = line * (showActivity ? 3 : 2) + pad

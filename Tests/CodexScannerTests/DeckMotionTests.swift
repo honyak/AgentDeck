@@ -1,4 +1,6 @@
 import XCTest
+import SwiftUI
+import AppKit
 @testable import AgentDeck
 
 final class DeckMotionTests: XCTestCase {
@@ -64,5 +66,67 @@ final class DeckMotionTests: XCTestCase {
         // Keeping watch, it sits still on that desk.
         XCTAssertEqual(layout.cat(at: 3, keeping: "b")?.x, layout.cat(at: 40, keeping: "b")?.x)
         XCTAssertEqual(layout.cat(at: 3, keeping: "b")?.walking, false)
+    }
+
+    func testThemesAreDistinctAndFallBackToTheFirst() {
+        XCTAssertEqual(Set(DeckPalette.all.map(\.id)).count, DeckPalette.all.count)
+        XCTAssertGreaterThanOrEqual(DeckPalette.all.count, 8)
+        XCTAssertEqual(DeckPalette.named("no such theme").id, "classic")
+        // The first themes keep the water they always had: their two middle shades.
+        let classic = DeckPalette.named("classic")
+        XCTAssertEqual(classic.sea, classic[1])
+        XCTAssertEqual(classic.crest, classic[2])
+        XCTAssertTrue(DeckPalette.named("night").dark)
+        XCTAssertNotEqual(DeckPalette.named("tropic").sea, DeckPalette.named("tropic")[1])
+    }
+
+    func testTheBellWheelAndWaterDoNotOverlap() {
+        let layout = DeckLayout(size: CGSize(width: 900, height: 600), ids: ["a", "b", "c", "d", "e", "f"])
+        let s = layout.scale
+        let bell = CGPoint(x: CGFloat(layout.bell.x + 4) * s, y: CGFloat(layout.bell.y + 3) * s)
+        XCTAssertTrue(layout.hitsBell(bell))
+        XCTAssertFalse(layout.hitsHelm(bell))
+        XCTAssertFalse(layout.isWater(bell))
+        XCTAssertNil(layout.cell(at: bell))
+        let wheel = CGPoint(x: CGFloat(layout.hullL + 15) * s, y: CGFloat(layout.hullTop + layout.hullBottom) / 2 * s)
+        XCTAssertTrue(layout.hitsHelm(wheel))
+        XCTAssertFalse(layout.hitsBell(wheel))
+        XCTAssertTrue(layout.isWater(CGPoint(x: 3, y: 3)))
+        XCTAssertFalse(layout.isWater(CGPoint(x: CGFloat(layout.cells[0].x + 20) * s, y: CGFloat(layout.cells[0].deskY) * s)))
+        // The whale passes for the first 45% of each 55 seconds, and can only be poked then.
+        XCTAssertNotNil(layout.whale(at: 5))
+        XCTAssertNil(layout.whale(at: 40))
+        let place = layout.whale(at: 5)!
+        XCTAssertTrue(layout.hitsWhale(CGPoint(x: CGFloat(place.x + 8) * s, y: CGFloat(place.y + 2) * s), t: 5))
+        XCTAssertFalse(layout.hitsWhale(CGPoint(x: CGFloat(place.x + 8) * s, y: CGFloat(place.y + 2) * s), t: 40))
+    }
+
+    func testTheBellMovesOnEvenWhenAnOpenedReplyLeavesTheList() {
+        // N1, N2 need you; U1, U2 are unopened. Opening one takes it off the list.
+        var order = ["N1", "N2", "U1", "U2"], previous: [String] = [], last: String?
+        var called: [String] = []
+        for _ in 0..<4 {
+            let next = DeckCrew.nextWaiting(order, previous: previous, last: last)!
+            called.append(next)
+            previous = order
+            last = next
+            if next.hasPrefix("U") { order.removeAll { $0 == next } }
+        }
+        XCTAssertEqual(called, ["N1", "N2", "U1", "U2"])
+        // Past the end it starts again with whoever is still waiting.
+        XCTAssertEqual(DeckCrew.nextWaiting(["N1", "N2"], previous: ["N1", "N2", "U2"], last: "U2"), "N1")
+        XCTAssertEqual(DeckCrew.nextWaiting(["N1"], previous: ["N1"], last: "N1"), "N1")
+        XCTAssertNil(DeckCrew.nextWaiting([], previous: ["N1"], last: "N1"))
+    }
+
+    func testEveryThemeShowsItsFoamAndDarkensWithItsShadow() {
+        func light(_ color: Color) -> Double {
+            let c = NSColor(color).usingColorSpace(.sRGB)!
+            return 0.2126 * Double(c.redComponent) + 0.7152 * Double(c.greenComponent) + 0.0722 * Double(c.blueComponent)
+        }
+        for theme in DeckPalette.all {
+            XCTAssertGreaterThan(abs(light(theme.foam) - light(theme.sea)), 0.25, "\(theme.id): foam is lost on the water")
+            XCTAssertLessThanOrEqual(light(theme.shadow), light(theme.sea), "\(theme.id): the shadow would lighten the water")
+        }
     }
 }

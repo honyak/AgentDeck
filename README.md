@@ -18,6 +18,7 @@ A native macOS monitor for live Claude Code and Codex terminal sessions, with se
 - An Overview with charts: output tokens per minute, output by agent, and a card per agent with a context ring and sparkline.
 - An Environment tab per agent: model and harness, every `CLAUDE.md` / `AGENTS.md` / rules file that applies (with approximate token cost), project memory, MCP servers, hooks, plugins, custom agents, skills and permission rules. It opens with what the chat carried before your first message: the token count its first request reported, split by source (tools, MCP servers, skills list, system prompt, instruction files).
 - Compactions are explained in the feed (idle, context full, or yours), and a large idle Claude chat says when it is likely to be compacted for sitting unused.
+- A **Usage** tab: tokens over the last 7, 30 or 90 days by day, folder, model, and main chats against subagents, with a list of what is worth changing (very long turns, contexts written to the cache again, plugins and MCP servers that are loaded but never used). Claude Code only.
 - A menu bar item with working/total counts and your plan limits.
 - The Deck: a pixel-art ship crewed by a readable active/recent selection of your agents, with All terminals for the full list. Each station has a plain-type card with the chat's name, a coloured state pill, the model and a context bar. Everything drawn stands for something, and KEY in the top bar lists it. The scene is drawn every frame, so the sea, weather and crew move fluidly; it slows down when AgentDeck is in the background or Reduce Motion is on. Working hands type at their desks under a bubble for what they are doing (a tool, writing a reply, thinking); idle ones stroll, and doze off after ten minutes; anyone who needs you waves under a "!", and the ship's cat sits on the desk of whoever has waited longest. A letter on a desk is a finished turn you have not opened; an hourglass is an idle chat likely to be auto-compacted soon. Crates beside a desk show context used, gulls are running subagents, headwear shows the model (a headset for Codex), the ship's speed and wake follow output tokens a minute, the casks at the bow drain as plan limits are spent, and it rains once one passes 80%. Click a crew member to open a chat panel with the cursor already in the message box: replies are rendered as Markdown (headings, lists, code, tables), each run of tool calls folds into one line with failures marked, and slash commands and compactions read as what they were. Drag a crew member to another desk to reorder; drop files on one to attach; double-click for its terminal; right-click for every action. The ship's wheel opens an all-hands panel. Four screen palettes.
 
@@ -72,6 +73,7 @@ AgentDeck reads files Claude Code and Codex already write. It does not talk to a
 | Model, effort, activity, tokens | Session transcripts in `~/.claude/projects/`, read from the tail and counted incrementally |
 | Subagents | `<session>/subagents/*.meta.json` |
 | Before your first message | The opening records of the chat's transcript (attachments, the recorded request, the first reply's usage), read once |
+| Usage tab | Every transcript under `~/.claude/projects/`, chats and subagents. Read in full once when the tab is first opened, then only what was added |
 | Environment tab | `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json`, `~/.claude.json`, settings files |
 | Context window size, cost, cache hits | A status line script (optional, see below) |
 | Plan limits and model caps | Anthropic's usage endpoint (optional, see below) |
@@ -89,6 +91,7 @@ The status line script is opt-in. The **Claude plan usage** card controls the ex
 
 - `~/.agentdeck/statusline.sh`, `~/.agentdeck/status/`: status line script and its reports
 - `~/.agentdeck/drops/`: images dragged in without a file behind them
+- `~/.agentdeck/usage-history.json`: token counts per transcript, day and model for the Usage tab. It holds folder paths and counts, no message text. Delete it to have the history read again from the start
 - `~/Library/Application Support/AgentDeck/prompts/`: task prompts for launched sessions
 
 Drops, prompts and stale status reports are deleted once older than Claude Code's `cleanupPeriodDays` setting (default 30 days).
@@ -101,6 +104,7 @@ The app binary accepts a few flags for testing without the window:
 AgentDeck --check-sessions            # provider counts and activity health, without chat contents
 AgentDeck --local-only                # open the UI without usage endpoint requests
 AgentDeck --dump                      # print both providers' scanned sessions
+AgentDeck --usage-report --days 30    # print the Usage tab's report (updates the history file)
 AgentDeck --send /dev/ttys003 "text"  # send text to a session through the same path the UI uses
 AgentDeck --launch-test <folder>      # open a blank session and answer the trust prompt
 AgentDeck --parse-usage < usage.json  # check the plan-limits parser against a saved response

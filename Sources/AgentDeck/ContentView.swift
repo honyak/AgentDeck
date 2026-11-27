@@ -20,6 +20,10 @@ struct ContentView: View {
                     .font(.headline)
                     .padding(.vertical, 4)
                     .tag(SessionStore.history)
+                Label("Usage", systemImage: "chart.bar.xaxis")
+                    .font(.headline)
+                    .padding(.vertical, 4)
+                    .tag(SessionStore.usage)
                 ForEach(AgentProvider.allCases) { provider in
                     Section {
                         let sessions = store.sessions(for: provider)
@@ -53,6 +57,8 @@ struct ContentView: View {
                 DeckView()
             } else if store.selection == SessionStore.history {
                 HistoryView()
+            } else if store.selection == SessionStore.usage {
+                UsageHistoryView()
             } else if let session = store.selected {
                 AgentDetailView(session: session)
             } else {

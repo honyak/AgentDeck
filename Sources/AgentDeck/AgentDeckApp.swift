@@ -36,6 +36,45 @@ enum Main {
             }
             return
         }
+        // `AgentDeck --usage-report [--days 30] [--store path]` reads the saved transcripts into the history
+        // store and prints the report the Usage tab shows.
+        if CommandLine.arguments.contains("--usage-report") {
+            let args = CommandLine.arguments
+            func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+            let path = value("--store") ?? UsageHistory.storePath
+            let started = Date()
+            var store = UsageHistory.load(path: path)
+            if UsageHistory.refresh(&store, paths: UsageHistory.transcripts()) { UsageHistory.save(store, path: path) }
+            let report = UsageHistory.report(store, days: value("--days").flatMap { Int($0) } ?? 30)
+            func line(_ name: String, _ c: HistoryCounts) -> String {
+                "  \(name.padding(toLength: 44, withPad: " ", startingAt: 0)) out \(Format.tokens(c.output))  new in \(Format.tokens(c.fresh))  cache read \(Format.tokens(c.cacheRead))  replies \(c.replies)"
+            }
+            // With `--render out.png`, also draw the Usage tab from this report.
+            if let out = value("--render") {
+                MainActor.assumeIsolated {
+                    let model = UsageHistoryModel.shared
+                    model.report = report; model.transcripts = store.files.count; model.updated = Date()
+                    let view = UsageHistoryPage(privacy: args.contains("--privacy"), renderOnly: true)
+                        .frame(width: 1000, height: 1250).background(Color(nsColor: .windowBackgroundColor))
+                    let renderer = ImageRenderer(content: view)
+                    renderer.scale = 2
+                    if let tiff = renderer.nsImage?.tiffRepresentation,
+                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: out))
+                    }
+                }
+            }
+            print("read \(store.files.count) transcripts in \(String(format: "%.1f", Date().timeIntervalSince(started)))s · \(report.chats) chats in range")
+            print(line("Total", report.total)); print(line("Main chats", report.main)); print(line("Subagents", report.subagents))
+            print("By model"); report.models.forEach { print(line(Format.modelName($0.name), $0.counts)) }
+            let hidden = args.contains("--privacy")
+            print("By folder"); report.projects.prefix(12).enumerated().forEach {
+                print(line(hidden ? "~/project-\($0.offset + 1)" : Format.abbreviatePath($0.element.name), $0.element.counts))
+            }
+            print("By day"); report.days.suffix(14).forEach { print(line($0.day, $0.total)) }
+            print("Findings"); report.findings.forEach { print("  • \($0.title)\n      \($0.detail)\(hidden || $0.names.isEmpty ? "" : " " + $0.names)") }
+            return
+        }
         // `AgentDeck --send /dev/ttysNNN "text"` exercises the same iTerm path the buttons use.
         if let i = CommandLine.arguments.firstIndex(of: "--send"), CommandLine.arguments.count > i + 2 {
             do {

@@ -2,6 +2,10 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.10.0
+
+- New Usage tab: Claude Code tokens over 7, 30 or 90 days by day, folder and model, with a list of what is worth changing.
+
 ## 0.9.0
 
 - The Environment tab shows the tokens a chat carried before your first message.

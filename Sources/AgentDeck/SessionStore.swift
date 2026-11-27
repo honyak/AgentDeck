@@ -9,6 +9,7 @@ final class SessionStore {
     static let overview = "overview"
     static let deck = "deck"
     static let history = "history"
+    static let usage = "usage"
 
     struct Confirmation: Identifiable {
         enum Kind { case clear, stop }
@@ -280,7 +281,7 @@ final class SessionStore {
             openedDetail = true
             selection = first.id
         }
-        if selection == nil || (selection != Self.overview && selection != Self.deck && selection != Self.history
+        if selection == nil || (selection != Self.overview && selection != Self.deck && selection != Self.history && selection != Self.usage
                                && !new.contains(where: { $0.id == selection })) {
             selection = Self.overview
         }

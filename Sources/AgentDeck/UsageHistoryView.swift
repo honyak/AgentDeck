@@ -127,7 +127,7 @@ struct UsageHistoryPage: View {
                     }
                     findings(report)
                     Text((report.historyStarts.map { $0 > report.firstDay ? "The oldest saved chat is from \($0); nothing earlier is on record. " : "" } ?? "")
-                         + "Counted from Claude Code's saved transcripts on this Mac, including chats that are no longer running. Claude Code deletes old transcripts, and one deleted before this tab first read it is not counted. Codex is not included. Plan limits weigh models and token kinds differently and that weighting is not published, so these are token counts, not shares of a limit.")
+                         + "Counted from Claude Code's saved transcripts on this Mac, including chats that are no longer running. Claude Code deletes old transcripts, and one deleted before this tab first read it is not counted. Codex and LM Studio are not included. Plan limits weigh models and token kinds differently and that weighting is not published, so these are token counts, not shares of a limit.")
                         .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
             }

@@ -29,10 +29,11 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 18) {
                 PlanUsageCard()
                 CodexPlanUsageCard()
+                if store.shownProviders.contains(.lmStudio) { LMStudioCard() }
                 tiles
                 activityChart
                 if sessions.count > 1 { outputByAgent }
-                ForEach(AgentProvider.allCases) { provider in
+                ForEach(store.shownProviders) { provider in
                     let chats = store.sessions(for: provider)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
@@ -66,7 +67,7 @@ struct DashboardView: View {
                 ContentUnavailableView {
                     Label("No active terminals", systemImage: "terminal")
                 } description: {
-                    Text("Open a Claude or Codex terminal session, or resume a saved conversation.")
+                    Text("Open a \(AgentProvider.spoken(store.shownProviders)) terminal session, or resume a saved conversation.")
                 } actions: {
                     Button("Browse Chat History") { store.selection = SessionStore.history }
                 }
@@ -77,12 +78,12 @@ struct DashboardView: View {
     private var tiles: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
             StatTile(title: "Live terminals, all providers", value: "\(sessions.count)",
-                     caption: "\(store.sessions(for: .claude).count) Claude · \(store.sessions(for: .codex).count) Codex") {
+                     caption: store.providerCounts) {
                 StateStrip(sessions: sessions)
             }
             StatTile(title: "Observed output, last 60 min", value: Format.tokens(outputLastHour),
-                     caption: "Claude and Codex combined")
-            .help("Claude and Codex combined. Codex activity may be partial for older history.")
+                     caption: "All providers combined")
+            .help("All providers combined. Codex activity may be partial for older history.")
             StatTile(title: "Output, session totals", value: Format.tokens(totals.output),
                      caption: "\(totals.messages) replies · \(Format.tokens(totals.input)) fresh input")
             StatTile(title: "Cache, session totals", value: Format.tokens(totals.cacheRead),
@@ -91,8 +92,8 @@ struct DashboardView: View {
                 StatTile(title: "Claude cost at API prices", value: Format.money(store.sessions(for: .claude).compactMap { $0.reported?.costUSD }.reduce(0, +)),
                          caption: "Claude sessions at off-plan prices")
             }
-            StatTile(title: "Claude subagents running", value: "\(store.sessions(for: .claude).map(\.runningSubagents).reduce(0, +))",
-                     caption: "\(Format.tokens(store.sessions(for: .claude).map(\.usage.subagents.output).reduce(0, +))) output from Claude subagents")
+            StatTile(title: "Subagents running", value: "\(sessions.map(\.runningSubagents).reduce(0, +))",
+                     caption: "\(Format.tokens(sessions.map(\.usage.subagents.output).reduce(0, +))) output from subagents")
         }
     }
 
@@ -101,7 +102,7 @@ struct DashboardView: View {
         let hovered = hoveredMinute.flatMap { h in points.last { $0.date <= h } }
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Observed output per minute, Claude + Codex").font(.headline)
+                Text("Observed output per minute, all providers").font(.headline)
                 Spacer()
                 if let hovered {
                     Text("\(hovered.date, style: .time) · \(hovered.tokens.formatted()) tokens")
@@ -221,9 +222,12 @@ struct AgentCard: View {
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, minHeight: 30, alignment: .topLeading)
             HStack(spacing: 6) {
-                if session.provider == .claude {
+                switch session.provider {
+                case .claude:
                     Button("Compact") { store.compact(session) }
                     Button("Clear") { store.confirmation = .init(kind: .clear, session: session) }
+                case .codex, .lmStudio:
+                    EmptyView()
                 }
                 Button("Terminal") { store.focus(session) }
                 Spacer()
@@ -392,6 +396,65 @@ struct CodexPlanUsageCard: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// LM Studio's local server, which LM Studio chats need: its state, what is loaded, and start or stop.
+struct LMStudioCard: View {
+    @Environment(SessionStore.self) private var store
+
+    var body: some View {
+        let status = store.lmStudio
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("LM Studio").font(.headline)
+                Spacer()
+                if store.lmStudioBusy {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel("Working")
+                }
+                Button {
+                    store.refreshLMStudio(force: true)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                .help("Check again now")
+                if status.installed {
+                    if status.serverRunning {
+                        Button("Stop Server") { store.stopLMStudioServer() }
+                            .help("Stops LM Studio's local server. The app and any loaded model stay as they are.")
+                    } else {
+                        Button("Start") { store.startLMStudio() }
+                            .help(status.appRunning ? "Starts LM Studio's local server" : "Opens LM Studio and starts its local server")
+                    }
+                }
+            }
+            .controlSize(.small)
+            .disabled(store.lmStudioBusy)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(status.serverRunning ? Color.green : Color.secondary.opacity(0.5))
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text(status.summary)
+            }
+            .font(.callout)
+            if status.appRunning || status.serverRunning {
+                if status.loadedModels.isEmpty {
+                    Text("No model loaded. opencode loads one on first use.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 6) {
+                        Text("Loaded").font(.caption).foregroundStyle(.secondary)
+                        ForEach(status.loadedModels, id: \.self) { ModelBadge(model: $0).help($0) }
                     }
                 }
             }

@@ -19,17 +19,21 @@ struct EditAgentSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Rename and Icon").font(.headline)
+            Text(request.provider.canRename ? "Rename and Icon" : "Icon").font(.headline)
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Name").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                TextField("Chat name", text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($nameFocused)
-                    .onSubmit(save)
-                Text(request.provider == .codex
-                     ? "Renames the chat in Codex with /rename. The icon is saved in AgentDeck."
-                     : "Sends /rename to the session, so its iTerm tab and the /resume list get the new name too.")
+            if request.provider.canRename {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Name").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    TextField("Chat name", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($nameFocused)
+                        .onSubmit(save)
+                    Text(renameNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("opencode chats cannot be renamed from AgentDeck; it names them itself. The icon is saved in AgentDeck.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -87,7 +91,17 @@ struct EditAgentSheet: View {
         }
         .padding(20)
         .frame(width: 460)
-        .onAppear { nameFocused = true }
+        .onAppear {
+            if request.provider.canRename { nameFocused = true } else { iconFocused = true }
+        }
+    }
+
+    private var renameNote: String {
+        switch request.provider {
+        case .claude: "Sends /rename to the session, so its iTerm tab and the /resume list get the new name too."
+        case .codex: "Renames the chat in Codex with /rename. The icon is saved in AgentDeck."
+        case .lmStudio: ""
+        }
     }
 
     /// The system picker inserts into whichever text field has focus, so focus the icon box first.
@@ -101,7 +115,7 @@ struct EditAgentSheet: View {
     private func save() {
         store.setIcon(icon, for: request.id)
         let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !wanted.isEmpty, wanted != request.name, let session = store.sessions.first(where: { $0.id == request.id }) {
+        if request.provider.canRename, !wanted.isEmpty, wanted != request.name, let session = store.sessions.first(where: { $0.id == request.id }) {
             store.rename(session, to: wanted)
         }
         dismiss()

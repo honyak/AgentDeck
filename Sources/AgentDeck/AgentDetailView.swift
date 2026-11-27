@@ -25,6 +25,17 @@ struct AgentDetailView: View {
         case environment = "Environment"
     }
 
+    /// The tabs this provider's chats have; with only Activity there is no picker.
+    private var tabs: [Tab] {
+        Tab.allCases.filter { tab in
+            switch tab {
+            case .activity: true
+            case .subagents: session.provider.hasSubagents
+            case .environment: session.provider.hasEnvironment
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -33,9 +44,9 @@ struct AgentDetailView: View {
             Divider()
             usagePanel
             Divider()
-            if session.provider == .claude {
+            if tabs.count > 1 {
                 Picker("", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { tab in
+                    ForEach(tabs, id: \.self) { tab in
                         // The Subagents tab carries its own count, so nothing else needs to show it.
                         Text(tab == .subagents && !session.subagents.isEmpty
                              ? "Subagents · \(session.runningSubagents) of \(session.subagents.count) running"
@@ -44,13 +55,13 @@ struct AgentDetailView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 520)
+                .frame(width: tabs.count > 2 ? 520 : 360)
                 .padding(.vertical, 7)
                 Divider()
             }
-            if tab == .environment, session.provider == .claude {
+            if tab == .environment, tabs.contains(.environment) {
                 EnvironmentView(session: session)
-            } else if tab == .subagents, session.provider == .claude {
+            } else if tab == .subagents, tabs.contains(.subagents) {
                 SubagentsView(session: session)
             } else {
             ScrollViewReader { proxy in
@@ -79,9 +90,14 @@ struct AgentDetailView: View {
                 }
             }
             }
-            if session.provider == .claude, let question = session.info.question, session.state == .needsYou {
-                Divider()
-                QuestionCard(session: session, question: question)
+            if session.state == .needsYou {
+                if session.provider.answersQuestions, let question = session.info.question {
+                    Divider()
+                    QuestionCard(session: session, question: question)
+                } else if session.isLiveTerminal {
+                    Divider()
+                    TerminalPromptCard(session: session)
+                }
             }
             if session.isLiveTerminal {
                 Divider()
@@ -184,7 +200,7 @@ struct AgentDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("Rename this chat or give it an icon")
+                .help(session.provider.canRename ? "Rename this chat or give it an icon" : "Give this chat an icon")
                 ProviderBadge(provider: session.provider)
                 Text(session.state.label)
                     .font(.caption.weight(.semibold))
@@ -233,7 +249,7 @@ struct AgentDetailView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                if session.provider == .claude {
+                if session.provider.hasClaudeCommands {
                     Menu {
                         ForEach(Choices.models, id: \.self) { alias in
                             Button(alias.capitalized) { store.setModel(alias, for: session) }
@@ -250,13 +266,13 @@ struct AgentDetailView: View {
                         Label("Effort: \(session.info.effort ?? "—")", systemImage: "dial.medium")
                     }
                     .help("Sends /effort to this session")
-                } else {
+                } else if let picker = session.provider.terminalModelPicker {
                     Button {
                         store.chooseCodexModel(session)
                     } label: {
-                        Label("Change Model / Effort…", systemImage: "cpu")
+                        Label(picker.label, systemImage: "cpu")
                     }
-                    .help("Open Codex's model and reasoning effort picker in its terminal")
+                    .help(picker.help)
                     ModelBadge(model: session.info.model)
                     if let effort = session.info.effort {
                         Text("Effort: \(effort)").font(.caption).foregroundStyle(.secondary)
@@ -274,9 +290,11 @@ struct AgentDetailView: View {
                 Button {
                     store.confirmation = .init(kind: .clear, session: session)
                 } label: {
-                    Label(session.provider == .codex ? "New Conversation" : "Clear", systemImage: "eraser")
+                    Label(session.provider.clearStartsNewConversation ? "New Conversation" : "Clear", systemImage: "eraser")
                 }
-                .help(session.provider == .codex ? "Start a new Codex conversation; this one stays in history" : "Sends /clear to start the conversation over")
+                .help(session.provider.clearStartsNewConversation
+                      ? "Start a new \(session.provider.title) conversation; this one stays in history"
+                      : "Sends /clear to start the conversation over")
                 Spacer(minLength: 4)
                 Button {
                     store.focus(session)
@@ -428,6 +446,25 @@ struct FeedRow: View {
         case .assistant, .note: return .purple
         case .tool: return .secondary
         }
+    }
+}
+
+/// A prompt AgentDeck cannot answer, most likely a permission request: it has to be answered in the terminal.
+struct TerminalPromptCard: View {
+    @Environment(SessionStore.self) private var store
+    let session: AgentSession
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+            Text("Waiting on you in the terminal, most likely a permission prompt.")
+                .font(.callout)
+            Spacer(minLength: 8)
+            Button("Open Terminal") { store.focus(session) }
+                .controlSize(.small)
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.08))
     }
 }
 

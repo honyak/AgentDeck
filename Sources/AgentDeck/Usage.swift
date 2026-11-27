@@ -69,7 +69,7 @@ extension AgentSession {
     var contextWindow: Int {
         if let exact = info.contextWindowTokens, exact > 0 { return exact }
         if let exact = reported?.contextWindowSize, exact > 0 { return exact }
-        if provider == .codex { return 0 }
+        if provider != .claude { return 0 }
         let model = (info.model ?? "").lowercased()
         let large = model.contains("fable") || model.contains("mythos") || model.contains("[1m]")
             || (info.contextTokens ?? 0) > 200_000

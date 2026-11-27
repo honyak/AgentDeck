@@ -11,7 +11,7 @@ enum Main {
         }
         // Local-only diagnostics never start the UI or contact a usage endpoint.
         if CommandLine.arguments.contains("--check-sessions") {
-            let sessions = SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan()
+            let sessions = SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan() + OpenCodeSessionScanner().scan()
             for provider in AgentProvider.allCases {
                 let group = sessions.filter { $0.provider == provider }
                 print("\(provider.title): \(group.count) chats, \(group.filter { $0.state == .working }.count) working, \(group.filter { !$0.info.feed.isEmpty }.count) with activity")
@@ -20,7 +20,7 @@ enum Main {
         }
         // `AgentDeck --dump` prints what the scanner sees and exits. Used to check the data layer.
         if CommandLine.arguments.contains("--dump") {
-            for s in SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan() {
+            for s in SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan() + OpenCodeSessionScanner().scan() {
                 print("""
                 [\(s.provider.title)] \(s.displayTitle)  [\(s.state.label)]  RC \(s.remoteControlOn ? "on" : "off")
                   pid \(s.pid) · \(s.tty ?? "no tty") · \(s.shortCwd) · v\(s.version)
@@ -135,7 +135,10 @@ enum Main {
             let dims = (value("--size") ?? "440x900").split(separator: "x").compactMap { Double($0) }
             let pal = DeckPalette.named(value("--palette") ?? "classic")
             MainActor.assumeIsolated {
-                let session = DeckDemo.sessions[args.contains("--idle") ? 1 : 0]
+                // `--lmstudio` draws the demo's LM Studio chat, and gives the bridge a running server.
+                let lmStudio = args.contains("--lmstudio")
+                let session = lmStudio ? DeckDemo.sessions.first { $0.provider == .lmStudio } ?? DeckDemo.sessions[0]
+                    : DeckDemo.sessions[args.contains("--idle") ? 1 : 0]
                 // `--plain` draws the same conversation as the Activity tab does.
                 let view = Group {
                     if args.contains("--plain") {
@@ -145,7 +148,13 @@ enum Main {
                     } else if args.contains("--bridge") {
                         // The bridge panel, with the demo crew. The store is made but never started.
                         let store = SessionStore()
-                        let _ = { store.sessions = DeckDemo.sessions; store.unread = [DeckDemo.sessions[5].id] }()
+                        let _ = {
+                            store.sessions = DeckDemo.sessions; store.unread = [DeckDemo.sessions[5].id]
+                            if lmStudio {
+                                store.lmStudio = LMStudioStatus(installed: true, appRunning: true, serverRunning: true,
+                                                                port: 1234, loadedModels: ["qwen/qwen3-coder-next"])
+                            }
+                        }()
                         DeckBridge(pal: pal.ui, close: {}, talkTo: { _ in }, scrolls: false).environment(store)
                     } else {
                         DeckTranscript(session: session, pal: pal.ui).modifier(DeckFrame(pal: pal.ui))
@@ -171,7 +180,7 @@ enum Main {
             func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
             let dims = (value("--size") ?? "900x600").split(separator: "x").compactMap { Double($0) }
             let size = CGSize(width: dims.first ?? 900, height: dims.last ?? 600)
-            let allSessions = args.contains("--demo") ? DeckDemo.sessions : SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan()
+            let allSessions = args.contains("--demo") ? DeckDemo.sessions : SessionScanner().scan().filter(\.isLiveTerminal) + CodexSessionScanner().scan() + OpenCodeSessionScanner().scan()
             let sessions = DeckCrew.sessions(allSessions, size: size)
             // `--frames 90` writes out-000.png … one sixtieth of a second apart, to check motion.
             let frames = max(1, Int(value("--frames") ?? "1") ?? 1)
@@ -260,10 +269,21 @@ struct MenuBarContent: View {
             if let w = plan.sevenDay { Text("Codex · Weekly limit: \(Int(w.usedPercent))% used, resets in \(Format.countdown(to: w.resetsAt))") }
             Divider()
         }
+        if store.lmStudio.installed {
+            Text("LM Studio · \(store.lmStudio.summary)")
+            if store.lmStudio.serverRunning {
+                Button("Stop LM Studio Server") { store.stopLMStudioServer() }
+                    .disabled(store.lmStudioBusy)
+            } else {
+                Button("Start LM Studio") { store.startLMStudio() }
+                    .disabled(store.lmStudioBusy)
+            }
+            Divider()
+        }
         if store.sessions.isEmpty {
             Text("No live terminal sessions")
         }
-        ForEach(AgentProvider.allCases) { provider in
+        ForEach(store.shownProviders) { provider in
             Section(provider.title) {
                 let group = store.sessions(for: provider)
                 if group.isEmpty { Text("No \(provider.title) chats") }

@@ -36,18 +36,28 @@ enum TerminalControl {
         return start <= recordedAt.addingTimeInterval(60)
     }
 
-    private static func isCodex(pid: Int32) -> Bool {
+    private static func executableName(pid: Int32) -> String? {
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
-        return URL(fileURLWithPath: String(cString: path)).lastPathComponent == "codex"
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+        return URL(fileURLWithPath: String(cString: path)).lastPathComponent
+    }
+
+    private static func isCodex(pid: Int32) -> Bool { executableName(pid: pid) == "codex" }
+
+    /// The npm package installs opencode's native binary as `opencode.exe`, even on macOS.
+    private static func isOpenCode(pid: Int32) -> Bool {
+        ["opencode", "opencode.exe"].contains(executableName(pid: pid))
     }
 
     /// Before any input or signal is sent: the session's process must still be the agent it
     /// was recorded as, and must still own the foreground of its terminal.
     static func ownsTerminal(_ session: AgentSession) -> Bool {
         guard let tty = session.tty, ownsTerminal(pid: session.pid, tty: tty) else { return false }
-        return session.provider == .codex ? isCodex(pid: session.pid)
-            : isRecordedProcess(pid: session.pid, recordedAt: session.startedAt)
+        switch session.provider {
+        case .claude: return isRecordedProcess(pid: session.pid, recordedAt: session.startedAt)
+        case .codex: return isCodex(pid: session.pid)
+        case .lmStudio: return isOpenCode(pid: session.pid)
+        }
     }
 
     static func ownsTerminal(pid: Int32, tty: String) -> Bool {
@@ -89,9 +99,12 @@ enum TerminalControl {
         try withSession(tty: tty, body: "tell s to write text \(quote(key)) newline NO")
     }
 
-    /// Sends Escape, which interrupts the current turn in Claude Code.
-    static func interrupt(tty: String) throws {
-        try withSession(tty: tty, body: "tell s to write text (character id 27) newline NO")
+    /// Sends Escape, which interrupts the current turn in Claude Code and Codex. opencode
+    /// needs two presses: the first arms the interrupt and the second, within five seconds,
+    /// aborts the turn.
+    static func interrupt(tty: String, presses: Int = 1) throws {
+        let press = "tell s to write text (character id 27) newline NO"
+        try withSession(tty: tty, body: Array(repeating: press, count: max(1, presses)).joined(separator: "\ndelay 0.3\n"))
     }
 
     /// Brings the session's iTerm tab to the front.
@@ -116,17 +129,46 @@ enum TerminalControl {
         if let permissionMode { args += ["--permission-mode", shellQuote(permissionMode)] }
         if let name, !name.isEmpty { args += ["--name", shellQuote(name)] }
 
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            // The prompt goes through a file so quoting and newlines survive the shell.
-            let dir = NSHomeDirectory() + "/Library/Application Support/AgentDeck/prompts"
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            let file = "\(dir)/\(UUID().uuidString).txt"
-            try trimmed.write(toFile: file, atomically: true, encoding: .utf8)
+        if let file = try promptFile(prompt) {
             args += ["--", "\"$(cat \(shellQuote(file)))\""]
         }
         let command = "cd \(shellQuote(directory)) && \(args.joined(separator: " "))"
         return try openTab(command: command)
+    }
+
+    static let promptDirectory = NSHomeDirectory() + "/Library/Application Support/AgentDeck/prompts"
+
+    /// The prompt goes through a file so quoting and newlines survive the shell. Nil when blank.
+    private static func promptFile(_ prompt: String, in dir: String = TerminalControl.promptDirectory) throws -> String? {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let file = "\(dir)/\(UUID().uuidString).txt"
+        try trimmed.write(toFile: file, atomically: true, encoding: .utf8)
+        return file
+    }
+
+    /// Opens a new iTerm tab in `directory` and starts `opencode` there on an LM Studio model.
+    /// `model` is the id as opencode's config lists it under the `lmstudio` provider.
+    @discardableResult
+    static func launchOpenCode(directory: String, prompt: String, model: String?) throws -> String {
+        try openTab(command: try openCodeLaunchCommand(directory: directory, prompt: prompt, model: model))
+    }
+
+    /// Kept separate from `launchOpenCode` so the quoting can be tested without opening a tab.
+    /// The model id comes from opencode's config file and is quoted like any other input.
+    static func openCodeLaunchCommand(directory: String, prompt: String, model: String?,
+                                      promptDirectory: String = TerminalControl.promptDirectory) throws -> String {
+        let folder = try existingFolder(directory, missing: "The chosen folder does not exist.")
+        var args = ["opencode"]
+        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            args += ["--model", shellQuote(model.hasPrefix("lmstudio/") ? model : "lmstudio/" + model)]
+        }
+        if let file = try promptFile(prompt, in: promptDirectory) {
+            // One word, so a prompt that begins with a dash is not read as an option.
+            args.append("--prompt=\"$(cat \(shellQuote(file)))\"")
+        }
+        return "cd \(shellQuote(folder)) && \(args.joined(separator: " "))"
     }
 
     /// Resume uses the provider's own CLI and leaves the terminal in charge of the chat.
@@ -137,17 +179,32 @@ enum TerminalControl {
     }
 
     static func resumeCommand(directory: String, provider: AgentProvider, sessionId: String) throws -> String {
-        guard UUID(uuidString: sessionId) != nil else {
-            throw ControlError(message: "This saved chat has an invalid session ID.")
+        let valid: Bool
+        let arguments: String
+        switch provider {
+        case .claude: (valid, arguments) = (UUID(uuidString: sessionId) != nil, "claude --resume")
+        case .codex: (valid, arguments) = (UUID(uuidString: sessionId) != nil, "codex resume")
+        case .lmStudio: (valid, arguments) = (isOpenCodeSessionId(sessionId), "opencode --session")
         }
+        guard valid else { throw ControlError(message: "This saved chat has an invalid session ID.") }
+        let folder = try existingFolder(directory, missing: "The chat's original folder no longer exists, so it cannot be resumed there.")
+        return "cd \(shellQuote(folder)) && \(arguments) \(shellQuote(sessionId))"
+    }
+
+    /// opencode's ids: `ses_`, twelve hex digits, then fourteen base62 characters.
+    static func isOpenCodeSessionId(_ id: String) -> Bool {
+        id.utf8.count == 30 && id.range(of: "^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$", options: .regularExpression) != nil
+    }
+
+    /// An empty path means the home folder. The path stays out of `missing`: errors are
+    /// shown in Privacy Mode too.
+    private static func existingFolder(_ directory: String, missing: String) throws -> String {
         let folder = directory.isEmpty ? NSHomeDirectory() : directory
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDirectory), isDirectory.boolValue else {
-            // The path is left out: this message is shown in Privacy Mode too.
-            throw ControlError(message: "The chat's original folder no longer exists, so it cannot be resumed there.")
+            throw ControlError(message: missing)
         }
-        let arguments = provider == .claude ? "claude --resume" : "codex resume"
-        return "cd \(shellQuote(folder)) && \(arguments) \(shellQuote(sessionId))"
+        return folder
     }
 
     private static func openTab(command: String) throws -> String {

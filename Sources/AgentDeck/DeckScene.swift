@@ -877,6 +877,15 @@ struct DeckPainter {
         "..00..........",
     ]
 
+    /// LM Studio hands wear a miner's headlamp: a model run on this Mac, by its own light.
+    /// The "3" is the lens, lit in the provider's colour.
+    private static let headlamp = [
+        ".....0000.....",
+        "....033330....",
+        "....033330....",
+        "..0000000000..",
+    ]
+
     private func crew(_ session: AgentSession, x: Int, y: Int, eyesClosed: Bool, waving: Bool, walking: Bool = false) {
         let look = Self.hash(session.sessionId)
         var rows = Self.crewRows
@@ -908,14 +917,29 @@ struct DeckPainter {
         let model = (session.info.model ?? "").lowercased()
         // Headwear is mostly ink, and part of it overhangs the deck: at night it is a lighter shade so it still reads.
         let ink = pal.dark ? 1 : 0
-        if session.provider == .codex {
+        switch session.provider {
+        case .codex:
             sprite(Self.headset, x, y - 1, ink: ink)
-        } else if model.contains("fable") || model.contains("mythos") {
-            sprite(Self.captainHat, x, y - 2, ink: ink)
-        } else if model.contains("opus") {
-            sprite(Self.bandana, x, y, ink: ink)
-        } else if model.contains("sonnet") {
-            sprite(Self.cap, x, y, ink: ink)
+        case .lmStudio:
+            sprite(Self.headlamp, x, y - 1, ink: ink)
+            // At night the lamp is lit: a paler lens, and a little light thrown around it.
+            let lens = pal.dark ? Color(red: 0.70, green: 0.65, blue: 1) : AgentProvider.lmStudio.color
+            if pal.dark {
+                let cx = CGFloat(x + 7) * s, cy = CGFloat(y + 1) * s, reach = 7 * s
+                ctx.fill(Path(ellipseIn: CGRect(x: cx - reach, y: cy - reach, width: reach * 2, height: reach * 2)),
+                         with: .radialGradient(Gradient(colors: [lens.opacity(0.35), lens.opacity(0)]),
+                                               center: CGPoint(x: cx, y: cy), startRadius: 0, endRadius: reach))
+            }
+            ctx.fill(Path(pixelRect(x + 5, y, 4, 2)), with: .color(lens))
+            px(x + 5, y, 1, 1, 3)                                     // a glint on the glass
+        case .claude:
+            if model.contains("fable") || model.contains("mythos") {
+                sprite(Self.captainHat, x, y - 2, ink: ink)
+            } else if model.contains("opus") {
+                sprite(Self.bandana, x, y, ink: ink)
+            } else if model.contains("sonnet") {
+                sprite(Self.cap, x, y, ink: ink)
+            }
         }
     }
 
@@ -1322,14 +1346,37 @@ enum DeckDemo {
 
     static var sessions: [AgentSession] {
         func make(_ i: Int, _ name: String, _ status: String, _ model: String, context: Int, subagents: Int, idleMinutes: Double,
-                  pace: Int = 0, writing: Bool = false, codex: Bool = false) -> AgentSession {
+                  pace: Int = 0, writing: Bool = false, provider: AgentProvider = .claude) -> AgentSession {
             var info = TranscriptInfo()
             info.title = name
             info.model = model
             info.contextTokens = context
             let at = Date().addingTimeInterval(-idleMinutes * 60)
             info.lastReplyAt = at
-            info.feed = [
+            switch provider {
+            case .claude, .codex: info.feed = feed(i, at: at, writing: writing)
+            case .lmStudio:
+                info.contextWindowTokens = 262_144
+                info.feed = [
+                    FeedItem(id: "u\(i)", kind: .user, title: "", text: "Write tests for the date parser, then make them pass.", time: at.addingTimeInterval(-180)),
+                    FeedItem(id: "a\(i)", kind: .assistant, title: "", text: "Reading the parser first.", time: at.addingTimeInterval(-170)),
+                    FeedItem(id: "t\(i)a", kind: .tool, title: "Read", text: "Sources/Parser/DateParser.swift", time: at),
+                    FeedItem(id: "t\(i)b", kind: .tool, title: "Write", text: "Tests/ParserTests/DateParserTests.swift", time: at),
+                    FeedItem(id: "t\(i)c", kind: .tool, title: "Bash", text: "swift test --filter DateParserTests", time: Date()),
+                ]
+            }
+            let subs = (0..<subagents).map {
+                Subagent(id: "s\(i)-\($0)", description: "Helper \($0)", agentType: "Explore", model: model, finished: false, lastActivity: Date())
+            }
+            var usage = UsageSnapshot()
+            usage.perMinuteOutput[58] = pace
+            return AgentSession(pid: Int32(1000 + i), sessionId: "demo-session-\(i * 7919)", cwd: "/tmp/demo", name: name, status: status,
+                                kind: "interactive", version: "0", startedAt: Date().addingTimeInterval(-3600),
+                                statusUpdatedAt: at, tty: nil, transcriptPath: nil,
+                                info: info, subagents: subs, usage: usage, provider: provider)
+        }
+        func feed(_ i: Int, at: Date, writing: Bool) -> [FeedItem] {
+            var feed = [
                 FeedItem(id: "u\(i)", kind: .user, title: "", text: "Why does the model show as a dash on long chats? Fix it and tell me what changed.", time: at.addingTimeInterval(-240)),
                 FeedItem(id: "a\(i)", kind: .assistant, title: "", text: "I'll look at how the transcript tail is read.", time: at.addingTimeInterval(-230)),
                 FeedItem(id: "t\(i)a", kind: .tool, title: "Read", text: "AgentDeck/Scanner.swift", time: at),
@@ -1344,18 +1391,10 @@ enum DeckDemo {
                 FeedItem(id: "w\(i)", kind: .assistant, title: "", text: "Switched. Building the release now.", time: at),
             ]
             if !writing {
-                info.feed.append(FeedItem(id: "f\(i)", kind: .tool, title: "Bash", text: "swift build -c release", time: Date()))
-                info.feed.append(FeedItem(id: "g\(i)", kind: .tool, title: "Read", text: "AgentDeck/DeckScene.swift", time: Date()))
+                feed.append(FeedItem(id: "f\(i)", kind: .tool, title: "Bash", text: "swift build -c release", time: Date()))
+                feed.append(FeedItem(id: "g\(i)", kind: .tool, title: "Read", text: "AgentDeck/DeckScene.swift", time: Date()))
             }
-            let subs = (0..<subagents).map {
-                Subagent(id: "s\(i)-\($0)", description: "Helper \($0)", agentType: "Explore", model: model, finished: false, lastActivity: Date())
-            }
-            var usage = UsageSnapshot()
-            usage.perMinuteOutput[58] = pace
-            return AgentSession(pid: Int32(1000 + i), sessionId: "demo-session-\(i * 7919)", cwd: "/tmp/demo", name: name, status: status,
-                                kind: "interactive", version: "0", startedAt: Date().addingTimeInterval(-3600),
-                                statusUpdatedAt: at, tty: nil, transcriptPath: nil,
-                                info: info, subagents: subs, usage: usage, provider: codex ? .codex : .claude)
+            return feed
         }
         return [
             make(1, "🚀 Ship the billing fix", "busy", "claude-fable-5-2", context: 362_000, subagents: 3, idleMinutes: 3, pace: 2_400),
@@ -1363,7 +1402,9 @@ enum DeckDemo {
             make(3, "🐛 Flaky test hunt", "waiting_for_input", "claude-sonnet-5-5", context: 170_000, subagents: 0, idleMinutes: 1),
             make(4, "Docs pass", "idle", "claude-haiku-5-5", context: 230_000, subagents: 0, idleMinutes: 45),
             make(5, "Migration dry run", "busy", "claude-fable-5-2", context: 900_000, subagents: 1, idleMinutes: 12, pace: 900, writing: true),
-            make(6, "Port the parser", "idle", "gpt-5.5-codex", context: 48_000, subagents: 0, idleMinutes: 4, codex: true),
+            make(6, "Port the parser", "idle", "gpt-5.5-codex", context: 48_000, subagents: 0, idleMinutes: 4, provider: .codex),
+            make(7, "Date parser tests", "busy", "qwen/qwen3-coder-next", context: 41_000, subagents: 0, idleMinutes: 2, pace: 600,
+                 provider: .lmStudio),
         ]
     }
 }

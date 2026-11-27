@@ -24,7 +24,7 @@ struct ContentView: View {
                     .font(.headline)
                     .padding(.vertical, 4)
                     .tag(SessionStore.usage)
-                ForEach(AgentProvider.allCases) { provider in
+                ForEach(store.shownProviders) { provider in
                     Section {
                         let sessions = store.sessions(for: provider)
                         ForEach(sessions) { session in
@@ -68,16 +68,14 @@ struct ContentView: View {
         .confirmationDialog(confirmTitle, isPresented: confirmBinding, presenting: store.confirmation) { request in
             switch request.kind {
             case .clear:
-                Button(request.session.provider == .codex ? "New Conversation" : "Clear Conversation", role: .destructive) { store.clear(request.session) }
+                Button(request.session.provider.clearStartsNewConversation ? "New Conversation" : "Clear Conversation", role: .destructive) { store.clear(request.session) }
             case .stop:
                 Button("Stop Agent", role: .destructive) { store.stop(request.session) }
             }
         } message: { request in
             switch request.kind {
             case .clear:
-                Text(request.session.provider == .codex
-                     ? "Starts a new Codex conversation in this terminal. The current conversation stays in Chat History and can be resumed later."
-                     : "Sends /clear. The agent forgets this conversation and starts fresh; the old one stays available through claude --resume.")
+                Text(clearMessage(request.session.provider))
             case .stop:
                 Text("Ends this \(request.session.provider.title) process (pid \(String(request.session.pid))). The conversation is kept in Chat History and can be resumed later.")
             }
@@ -99,16 +97,16 @@ struct ContentView: View {
                 } label: {
                     Label("Claude Actions", systemImage: "square.stack.3d.up")
                 }
-                .help("Claude terminal commands. Message either provider from its conversation view.")
+                .help("Claude terminal commands. Message any agent from its conversation view.")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     showLaunch = true
                 } label: {
-                    Label("New Claude Agents", systemImage: "plus")
+                    Label("New Agents", systemImage: "plus")
                 }
                 .keyboardShortcut("n")
-                .help("Launch one or more Claude agents")
+                .help(store.lmStudio.installed ? "Launch one or more Claude or LM Studio agents" : "Launch one or more Claude agents")
             }
         }
         .sheet(isPresented: $showLaunch) {
@@ -121,8 +119,19 @@ struct ContentView: View {
 
     private var confirmTitle: String {
         guard let request = store.confirmation else { return "" }
-        if request.kind == .clear, request.session.provider == .codex { return "Start a new Codex conversation?" }
+        if request.kind == .clear, request.session.provider.clearStartsNewConversation {
+            return "Start a new \(request.session.provider.title) conversation?"
+        }
         return (request.kind == .clear ? "Clear " : "Stop ") + request.session.displayTitle + "?"
+    }
+
+    private func clearMessage(_ provider: AgentProvider) -> String {
+        switch provider {
+        case .claude:
+            "Sends /clear. The agent forgets this conversation and starts fresh; the old one stays available through claude --resume."
+        case .codex, .lmStudio:
+            "Starts a new \(provider.title) conversation in this terminal. The current conversation stays in Chat History and can be resumed later."
+        }
     }
 
     private var confirmBinding: Binding<Bool> {

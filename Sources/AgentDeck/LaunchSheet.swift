@@ -1,12 +1,24 @@
 import SwiftUI
 import AppKit
 
-/// Opens new Claude sessions: pick a project folder, see what it will load, then
-/// launch one agent per task (or a blank session).
+/// Opens new Claude or LM Studio sessions: pick a project folder, see what it will load,
+/// then launch one agent per task (or a blank session).
 struct LaunchSheet: View {
     @Environment(SessionStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    /// The providers AgentDeck can start. Codex is opened from its own app.
+    private enum Target: CaseIterable {
+        case claude, lmStudio
+        var provider: AgentProvider {
+            switch self {
+            case .claude: .claude
+            case .lmStudio: .lmStudio
+            }
+        }
+    }
+
+    @State private var target = Target.claude
     @State private var tasks: [String] = [""]
     @State private var directory = UserDefaults.standard.string(forKey: "lastLaunchDirectory") ?? NSHomeDirectory()
     @State private var model = ""
@@ -16,6 +28,9 @@ struct LaunchSheet: View {
     @State private var continueLast = false
     @State private var trustFolder = UserDefaults.standard.object(forKey: "launchTrustFolder") as? Bool ?? true
     @State private var projects: [String] = []
+    @State private var localModel = ""
+    /// Read live: the list arrives a moment after the sheet opens.
+    private var localModels: [String] { store.lmStudioModels }
 
     private var filledTasks: [String] {
         tasks.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -28,7 +43,18 @@ struct LaunchSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("New Claude Session").font(.title2.weight(.semibold))
+            HStack {
+                Text("New Session").font(.title2.weight(.semibold))
+                Spacer()
+                if store.lmStudio.installed || target == .lmStudio {
+                    Picker("Provider", selection: $target) {
+                        ForEach(Target.allCases, id: \.self) { Text($0.provider.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
 
             // Project
             VStack(alignment: .leading, spacing: 6) {
@@ -49,12 +75,16 @@ struct LaunchSheet: View {
                     }
                     Button("Choose…", action: chooseDirectory)
                 }
-                if directoryExists {
-                    EnvironmentLoader(directory: directory) { EnvironmentSummary(report: $0) }
-                } else {
+                if !directoryExists {
                     Label("That folder does not exist.", systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.orange)
+                } else if target.provider.hasEnvironment {
+                    EnvironmentLoader(directory: directory) { EnvironmentSummary(report: $0) }
                 }
+            }
+
+            if target == .lmStudio, !store.lmStudio.serverRunning {
+                serverNote
             }
 
             // Tasks
@@ -101,48 +131,9 @@ struct LaunchSheet: View {
                 .buttonStyle(.link)
             }
 
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
-                GridRow {
-                    Text("Model")
-                    Picker("", selection: $model) {
-                        Text("Default").tag("")
-                        ForEach(Choices.models, id: \.self) { Text($0.capitalized).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-                GridRow {
-                    Text("Effort")
-                    Picker("", selection: $effort) {
-                        Text("Default").tag("")
-                        ForEach(Choices.efforts, id: \.self) { Text($0).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-                GridRow {
-                    Text("Permissions")
-                    Picker("", selection: $permissionMode) {
-                        Text("Default").tag("")
-                        ForEach(Choices.permissionModes, id: \.self) { Text($0).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-                GridRow {
-                    Text("Name")
-                    TextField("Optional, e.g. refactor", text: $namePrefix)
-                }
-                GridRow {
-                    Text("")
-                    Toggle("Continue the most recent conversation in this folder", isOn: $continueLast)
-                        .disabled(max(filledTasks.count, 1) > 1)
-                }
-                GridRow {
-                    Text("")
-                    Toggle("Answer Claude's \"trust this folder\" prompt with Yes", isOn: $trustFolder)
-                        .help("Claude Code asks this for new folders, and every time for your home folder. With this on, AgentDeck picks Yes so the session starts without waiting for you.")
-                }
+            switch target {
+            case .claude: claudeOptions
+            case .lmStudio: lmStudioOptions
             }
 
             HStack {
@@ -159,7 +150,102 @@ struct LaunchSheet: View {
         .task {
             var seen = Set<String>()
             projects = (store.sessions.map(\.cwd) + EnvironmentInspector.knownProjects()).filter { seen.insert($0).inserted }
+            store.refreshLMStudio(force: true)
         }
+    }
+
+    private var claudeOptions: some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+            GridRow {
+                Text("Model")
+                Picker("", selection: $model) {
+                    Text("Default").tag("")
+                    ForEach(Choices.models, id: \.self) { Text($0.capitalized).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            GridRow {
+                Text("Effort")
+                Picker("", selection: $effort) {
+                    Text("Default").tag("")
+                    ForEach(Choices.efforts, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            GridRow {
+                Text("Permissions")
+                Picker("", selection: $permissionMode) {
+                    Text("Default").tag("")
+                    ForEach(Choices.permissionModes, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            GridRow {
+                Text("Name")
+                TextField("Optional, e.g. refactor", text: $namePrefix)
+            }
+            GridRow {
+                Text("")
+                Toggle("Continue the most recent conversation in this folder", isOn: $continueLast)
+                    .disabled(max(filledTasks.count, 1) > 1)
+            }
+            GridRow {
+                Text("")
+                Toggle("Answer Claude's \"trust this folder\" prompt with Yes", isOn: $trustFolder)
+                    .help("Claude Code asks this for new folders, and every time for your home folder. With this on, AgentDeck picks Yes so the session starts without waiting for you.")
+            }
+        }
+    }
+
+    private var lmStudioOptions: some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+            GridRow {
+                Text("Model")
+                Picker("", selection: $localModel) {
+                    Text("Default").tag("")
+                    ForEach(localModels, id: \.self) { Text(localModelLabel($0)).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            GridRow {
+                Text("")
+                Text(localModels.isEmpty
+                     ? "No LM Studio models are set up in opencode's config, so a session cannot be started on LM Studio from here."
+                     : "Default is the first LM Studio model in opencode's config. LM Studio loads a model on its first use.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// The server can be started later: opencode opens without it, but cannot reply until it is up.
+    private var serverNote: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+            Text(store.lmStudio.installed
+                 ? "LM Studio's server is off. opencode can open now; it needs the server to reply."
+                 : "LM Studio does not seem to be installed.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if store.lmStudioBusy { ProgressView().controlSize(.small) }
+            if store.lmStudio.installed {
+                Button("Start LM Studio") { store.startLMStudio() }
+                    .disabled(store.lmStudioBusy)
+            }
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// The short name, or the full id when two configured models would read the same.
+    private func localModelLabel(_ id: String) -> String {
+        let name = Format.modelName(id)
+        return localModels.filter { Format.modelName($0) == name }.count > 1 ? id : name
     }
 
     private var launchLabel: String {
@@ -178,18 +264,23 @@ struct LaunchSheet: View {
 
     private func launch() {
         UserDefaults.standard.set(directory, forKey: "lastLaunchDirectory")
-        UserDefaults.standard.set(trustFolder, forKey: "launchTrustFolder")
         let list = filledTasks.isEmpty ? [""] : filledTasks
-        store.launch(
-            tasks: list,
-            directory: directory,
-            model: model.isEmpty ? nil : model,
-            effort: effort.isEmpty ? nil : effort,
-            permissionMode: permissionMode.isEmpty ? nil : permissionMode,
-            namePrefix: namePrefix.trimmingCharacters(in: .whitespaces),
-            continueLast: continueLast && list.count == 1,
-            trustFolder: trustFolder
-        )
+        switch target {
+        case .claude:
+            UserDefaults.standard.set(trustFolder, forKey: "launchTrustFolder")
+            store.launch(
+                tasks: list,
+                directory: directory,
+                model: model.isEmpty ? nil : model,
+                effort: effort.isEmpty ? nil : effort,
+                permissionMode: permissionMode.isEmpty ? nil : permissionMode,
+                namePrefix: namePrefix.trimmingCharacters(in: .whitespaces),
+                continueLast: continueLast && list.count == 1,
+                trustFolder: trustFolder
+            )
+        case .lmStudio:
+            store.launchLMStudio(tasks: list, directory: directory, model: localModel.isEmpty ? nil : localModel)
+        }
         dismiss()
     }
 }

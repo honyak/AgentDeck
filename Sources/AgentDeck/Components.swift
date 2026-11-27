@@ -7,11 +7,113 @@ extension AgentProvider {
     var labelColor: Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let hex = dark ? (self == .claude ? 0xffb86b : 0x6ad7df) : (self == .claude ? 0x985012 : 0x0b646b)
+            let hex: Int
+            switch self {
+            case .claude: hex = dark ? 0xffb86b : 0x985012
+            case .codex: hex = dark ? 0x6ad7df : 0x0b646b
+            case .lmStudio: hex = dark ? 0xb3a6ff : 0x4a3bb0
+            }
             return NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255,
                            green: CGFloat((hex >> 8) & 0xff) / 255,
                            blue: CGFloat(hex & 0xff) / 255, alpha: 1)
         })
+    }
+}
+
+/// What AgentDeck can do for a provider's chats. Each is a switch so a new provider has to choose.
+extension AgentProvider {
+    /// Model, effort and Remote Control are set by typing Claude Code's own commands.
+    var hasClaudeCommands: Bool {
+        switch self {
+        case .claude: true
+        case .codex, .lmStudio: false
+        }
+    }
+
+    /// AgentDeck can read the CLI's multiple-choice questions and answer them.
+    var answersQuestions: Bool {
+        switch self {
+        case .claude: true
+        case .codex, .lmStudio: false
+        }
+    }
+
+    /// Clearing starts a new conversation (`/new`) and keeps the old one in history.
+    var clearStartsNewConversation: Bool {
+        switch self {
+        case .claude: false
+        case .codex, .lmStudio: true
+        }
+    }
+
+    /// The chat's name can be changed from AgentDeck; the icon always can.
+    var canRename: Bool {
+        switch self {
+        case .claude, .codex: true
+        case .lmStudio: false
+        }
+    }
+
+    /// The CLI reports its subagents.
+    var hasSubagents: Bool {
+        switch self {
+        case .claude, .lmStudio: true
+        case .codex: false
+        }
+    }
+
+    /// The Environment tab reads Claude Code's files.
+    var hasEnvironment: Bool {
+        switch self {
+        case .claude: true
+        case .codex, .lmStudio: false
+        }
+    }
+
+    /// The label and help for opening the CLI's own model picker in its terminal.
+    var terminalModelPicker: (label: String, help: String)? {
+        switch self {
+        case .claude: nil
+        case .codex: ("Change Model / Effort…", "Open Codex's model and reasoning effort picker in its terminal")
+        case .lmStudio: ("Change Model…", "Open opencode's model picker in its terminal")
+        }
+    }
+
+    /// "Claude, Codex or LM Studio"
+    static func spoken(_ providers: [AgentProvider], joinedBy word: String = "or") -> String {
+        let titles = providers.map(\.title)
+        guard titles.count > 1 else { return titles.first ?? "" }
+        return titles.dropLast().joined(separator: ", ") + " \(word) " + titles[titles.count - 1]
+    }
+}
+
+extension SessionStore {
+    /// Providers worth a section of their own. LM Studio appears once it is installed or has a chat.
+    var shownProviders: [AgentProvider] {
+        AgentProvider.allCases.filter { provider in
+            switch provider {
+            case .claude, .codex: true
+            case .lmStudio: lmStudio.installed || !sessions(for: .lmStudio).isEmpty
+            }
+        }
+    }
+
+    /// "3 Claude · 1 LM Studio", leaving out providers with nothing running.
+    var providerCounts: String {
+        let parts = AgentProvider.allCases.compactMap { provider -> String? in
+            let n = sessions(for: provider).count
+            return n > 0 ? "\(n) \(provider.title)" : nil
+        }
+        return parts.isEmpty ? "None running" : parts.joined(separator: " · ")
+    }
+}
+
+extension LMStudioStatus {
+    /// One line for LM Studio's state: "Server on · port 1234".
+    var summary: String {
+        if !installed { return "Not installed" }
+        if serverRunning { return "Server on" + (port.map { " · port \($0)" } ?? "") }
+        return appRunning ? "App open, server off" : "App closed"
     }
 }
 
@@ -50,7 +152,7 @@ struct RemoteControlBadge: View {
     var body: some View {
         let on = session.remoteControlOn
         Group {
-            if session.provider == .codex {
+            if !session.provider.hasClaudeCommands {
                 EmptyView()
             } else if compact {
                 Image(systemName: on ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
@@ -256,17 +358,17 @@ struct AgentActions: View {
             if session.isLiveTerminal { store.focus(session) } else { store.resume(session) }
         }
         Divider()
-        Button("Rename and Icon…", systemImage: "pencil") { store.beginEdit(session) }
+        Button(session.provider.canRename ? "Rename and Icon…" : "Icon…", systemImage: "pencil") { store.beginEdit(session) }
         Button("Move Up", systemImage: "arrow.up") { store.move(session, by: -1) }
             .disabled(!store.canMove(session, by: -1))
         Button("Move Down", systemImage: "arrow.down") { store.move(session, by: 1) }
             .disabled(!store.canMove(session, by: 1))
         Divider()
         Button("Compact Conversation", systemImage: "arrow.down.right.and.arrow.up.left") { store.compact(session) }
-        Button(session.provider == .codex ? "New Conversation…" : "Clear Conversation…", systemImage: "eraser") {
+        Button(session.provider.clearStartsNewConversation ? "New Conversation…" : "Clear Conversation…", systemImage: "eraser") {
             store.confirmation = .init(kind: .clear, session: session)
         }
-        if session.provider == .claude {
+        if session.provider.hasClaudeCommands {
             Menu("Model") {
                 ForEach(Choices.models, id: \.self) { alias in
                     Button(alias.capitalized) { store.setModel(alias, for: session) }
@@ -284,8 +386,8 @@ struct AgentActions: View {
                     store.send("/remote-control", to: session)
                 }
             }
-        } else {
-            Button("Change Model / Effort…", systemImage: "cpu") { store.chooseCodexModel(session) }
+        } else if let picker = session.provider.terminalModelPicker {
+            Button(picker.label, systemImage: "cpu") { store.chooseCodexModel(session) }
         }
         Divider()
         Button("Interrupt", systemImage: "pause.circle") { store.interrupt(session) }

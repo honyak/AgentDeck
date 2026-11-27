@@ -12,6 +12,13 @@ struct HistoryView: View {
         case all = "All"
     }
 
+    /// Every provider with a live section, plus any with saved chats.
+    private var providers: [AgentProvider] {
+        AgentProvider.allCases.filter { p in
+            store.shownProviders.contains(p) || store.historySessions.contains { $0.provider == p }
+        }
+    }
+
     private var filtered: [AgentSession] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return store.historySessions.filter { session in
@@ -36,7 +43,7 @@ struct HistoryView: View {
                     Label(query.isEmpty ? "No saved chats" : "No matching chats", systemImage: query.isEmpty ? "clock.arrow.circlepath" : "magnifyingglass")
                 } description: {
                     Text(query.isEmpty
-                         ? (scope == .recent ? "No conversations from the last 7 days. Choose All to browse older chats." : "Saved Claude and Codex conversations will appear here.")
+                         ? (scope == .recent ? "No conversations from the last 7 days. Choose All to browse older chats." : "Saved \(AgentProvider.spoken(providers, joinedBy: "and")) conversations will appear here.")
                          : "Try another title or folder, or change the provider filter.")
                 } actions: {
                     if scope == .recent, query.isEmpty {
@@ -76,7 +83,7 @@ struct HistoryView: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Chat History").font(.title2.weight(.semibold))
-                    Text("Resume a Claude or Codex conversation in a new iTerm tab.")
+                    Text("Resume a \(AgentProvider.spoken(providers)) conversation in a new iTerm tab.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
@@ -93,7 +100,7 @@ struct HistoryView: View {
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
                     providerPill(nil)
-                    ForEach(AgentProvider.allCases) { item in
+                    ForEach(providers) { item in
                         providerPill(item)
                     }
                 }
@@ -141,7 +148,7 @@ struct HistoryView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(item.map { "Show \($0.title) chat history" } ?? "Show history from both providers")
+        .help(item.map { "Show \($0.title) chat history" } ?? "Show history from every provider")
     }
 }
 
@@ -199,8 +206,11 @@ private struct HistoryRow: View {
                 if let live { store.focus(live) } else { store.resume(session) }
             }
             .disabled(openingTerminal)
-            if session.provider == .codex {
+            switch session.provider {
+            case .codex:
                 Button("Open in Codex", systemImage: "arrow.up.forward.app") { store.openInCodex(session) }
+            case .claude, .lmStudio:
+                EmptyView()
             }
         }
     }

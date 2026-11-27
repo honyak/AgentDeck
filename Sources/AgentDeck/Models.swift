@@ -4,10 +4,32 @@ import SwiftUI
 enum AgentProvider: String, CaseIterable, Identifiable {
     case claude
     case codex
+    /// An opencode terminal session whose model is served by LM Studio's local server.
+    case lmStudio
 
     var id: String { rawValue }
-    var title: String { self == .claude ? "Claude" : "Codex" }
-    var color: Color { self == .claude ? .orange : .teal }
+    var title: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .lmStudio: "LM Studio"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .claude: .orange
+        case .codex: .teal
+        case .lmStudio: .indigo
+        }
+    }
+    /// The command-line agent that runs in the terminal for this provider.
+    var cliName: String {
+        switch self {
+        case .claude: "claude"
+        case .codex: "codex"
+        case .lmStudio: "opencode"
+        }
+    }
 }
 
 enum AgentState: Equatable {
@@ -220,7 +242,13 @@ struct TranscriptInfo: Equatable {
 }
 
 struct AgentSession: Identifiable, Equatable {
-    var id: String { provider == .codex ? "codex:\(sessionId)" : sessionId }
+    var id: String {
+        switch provider {
+        case .claude: sessionId
+        case .codex: "codex:\(sessionId)"
+        case .lmStudio: "lmstudio:\(sessionId)"
+        }
+    }
     let pid: Int32
     let sessionId: String
     let cwd: String
@@ -289,9 +317,11 @@ enum Format {
         return path
     }
 
-    /// "claude-fable-5-2" -> "Fable 5.2", "claude-sonnet-4-5-20250929" -> "Sonnet 4.5"
+    /// "claude-fable-5-2" -> "Fable 5.2", "claude-sonnet-4-5-20250929" -> "Sonnet 4.5",
+    /// "qwen/qwen3-coder-next" -> "qwen3-coder-next"
     static func modelName(_ id: String?) -> String {
         guard let id, !id.isEmpty else { return "—" }
+        if isLocalModel(id) { return String(id.split(separator: "/").last ?? Substring(id)) }
         if id.hasPrefix("gpt-") {
             let parts = id.dropFirst(4).split(separator: "-")
             guard let version = parts.first else { return id }
@@ -328,8 +358,15 @@ enum Format {
         return "\(n)"
     }
 
+    /// A model served on this Mac (by LM Studio): ids carry a publisher prefix such as
+    /// "qwen/", and OpenAI's open-weight "gpt-oss" is local, not a Codex model.
+    static func isLocalModel(_ id: String) -> Bool {
+        id.contains("/") || id.lowercased().hasPrefix("gpt-oss")
+    }
+
     static func modelColor(_ id: String?) -> Color {
         let s = (id ?? "").lowercased()
+        if isLocalModel(s) { return .indigo }
         if s.hasPrefix("gpt-") || s.hasPrefix("o3") || s.hasPrefix("o4") { return .teal }
         if s.contains("fable") || s.contains("mythos") { return .purple }
         if s.contains("opus") { return .orange }

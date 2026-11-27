@@ -383,7 +383,7 @@ final class CodexSessionScanner {
 }
 
 /// Read-only opens also preserve WAL visibility; immutable=1 would miss live WAL data.
-private final class CodexDatabase {
+final class CodexDatabase {
     private var handle: OpaquePointer?
     init?(path: String) {
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {

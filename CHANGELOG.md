@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.14.0
+
+- LM Studio sessions, through opencode, appear alongside Claude and Codex with the same controls.
+- An LM Studio card on Overview shows the server state and loaded models, with Start and Stop.
+
 ## 0.13.0
 
 - Midnight, a proper dark theme for the Deck, replaces Night Watch. The extra worlds from 0.12.0 are removed.

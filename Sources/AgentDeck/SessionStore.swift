@@ -41,6 +41,8 @@ final class SessionStore {
     @ObservationIgnored private let codexScanner = CodexSessionScanner()
     @ObservationIgnored private let claudeHistoryScanner = ClaudeHistoryScanner()
     @ObservationIgnored private let codexHistoryScanner = CodexSessionScanner()
+    @ObservationIgnored private let openCodeScanner = OpenCodeSessionScanner()
+    @ObservationIgnored private let openCodeHistoryScanner = OpenCodeSessionScanner()
     @ObservationIgnored private let historyQueue = DispatchQueue(label: "agentdeck.history", qos: .utility)
     @ObservationIgnored private var pendingResumeTerminals: [String: String] = [:]
     @ObservationIgnored private var rawHistorySessions: [AgentSession] = []
@@ -128,15 +130,18 @@ final class SessionStore {
         refreshPlanLimits()
         guard !scanning else { return }
         scanning = true
-        queue.async { [scanner, codexScanner] in
+        refreshLMStudio()
+        queue.async { [scanner, codexScanner, openCodeScanner] in
             // Claude sessions come from Claude Code's own registry of running processes, so
             // they stay visible even without a foreground terminal (headless, suspended, or
             // started by another app); those are watch-only because every input path checks
             // terminal ownership. Codex rows have no such registry and must own a terminal.
-            let result = scanner.scan() + codexScanner.scan().filter { session in
+            let ownsTerminal: (AgentSession) -> Bool = { session in
                 guard let tty = session.tty else { return false }
                 return TerminalControl.ownsTerminal(pid: session.pid, tty: tty)
             }
+            let result = scanner.scan() + codexScanner.scan().filter(ownsTerminal)
+                + openCodeScanner.scan().filter(ownsTerminal)
             DispatchQueue.main.async {
                 self.scanning = false
                 self.apply(result)
@@ -182,9 +187,10 @@ final class SessionStore {
         historyGeneration += 1
         let generation = historyGeneration
         loadingHistory = true
-        historyQueue.async { [claudeHistoryScanner, codexHistoryScanner] in
+        historyQueue.async { [claudeHistoryScanner, codexHistoryScanner, openCodeHistoryScanner] in
             let limit: Int? = all ? nil : 500
             var saved = claudeHistoryScanner.history(limit: limit) + codexHistoryScanner.history(limit: limit)
+                + openCodeHistoryScanner.history(limit: limit)
             if !all {
                 let cutoff = Date().addingTimeInterval(-7 * 86_400)
                 saved = saved.filter { $0.statusUpdatedAt >= cutoff }
@@ -368,16 +374,23 @@ final class SessionStore {
 
     /// Renames the chat by sending `/rename`, so Claude Code itself records the name and
     /// retitles the terminal tab. Editing its files directly would be overwritten.
+    /// opencode's `/rename` has not been checked, so nothing is typed into its terminal.
     func rename(_ s: AgentSession, to raw: String) {
         guard s.supportsTerminalControl else { return }
         let name = raw.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, let live = rawSessions.first(where: { $0.id == s.id }) else { return }
+        switch s.provider {
+        case .claude, .codex: break
+        case .lmStudio:
+            errorMessage = "LM Studio chats are renamed in their terminal; AgentDeck kept the icon only."
+            return
+        }
         // While a question or permission prompt is up, typed text would land in that prompt.
         guard live.state != .needsYou else {
             errorMessage = "This agent is waiting on you. Answer it first, then rename it."
             return
         }
-        guard codexReady(live, for: "rename it") else { return }
+        guard readyForCommand(live, for: "rename it") else { return }
         attempt {
             try TerminalControl.send(tty: try tty(live), text: "/rename \(name)")
             pendingName[s.id] = PendingName(name: name, since: Date())
@@ -485,6 +498,9 @@ final class SessionStore {
             errorMessage = "\(s.displayTitle) is waiting on a prompt. Answer it in its terminal first; your message is kept."
             return
         }
+        // opencode's permission prompts are only guessed at, and Return at one approves it. So a
+        // message is typed only at its idle prompt, as slash commands are.
+        if s.provider == .lmStudio, !readyForCommand(s, for: "send a message") { return }
         attempt { try TerminalControl.send(tty: try tty(s), text: text) }
     }
 
@@ -508,29 +524,36 @@ final class SessionStore {
         }
     }
 
-    /// Compacts the conversation to free up context.
-    /// Codex only runs a slash command from its idle prompt. Mid-turn or at an approval
-    /// prompt the same keystrokes would be queued as a message or answer the prompt, and
-    /// AgentDeck cannot see Codex's approval prompts, so anything but idle is refused.
-    private func codexReady(_ s: AgentSession, for action: String) -> Bool {
-        guard s.provider == .codex else { return true }
+    /// Codex and opencode only run a slash command from their idle prompt. Mid-turn or at an
+    /// approval prompt the same keystrokes would be queued as a message or answer the prompt,
+    /// and AgentDeck cannot always see those prompts, so anything but idle is refused.
+    /// Claude Code queues commands safely and is always ready.
+    private func readyForCommand(_ s: AgentSession, for action: String) -> Bool {
+        switch s.provider {
+        case .claude: return true
+        case .codex, .lmStudio: break
+        }
         let state = rawSessions.first(where: { $0.id == s.id })?.state ?? s.state
         guard state == .idle else {
-            errorMessage = "Codex is busy or its state is unknown. Wait until it is idle to \(action), or do it in the terminal."
+            errorMessage = "\(s.provider.title) is busy or its state is unknown. Wait until it is idle to \(action), or do it in the terminal."
             return false
         }
         return true
     }
 
+    /// Compacts the conversation to free up context.
     func compact(_ s: AgentSession) {
-        guard s.supportsTerminalControl, codexReady(s, for: "compact it") else { return }
+        guard s.supportsTerminalControl, readyForCommand(s, for: "compact it") else { return }
         send("/compact", to: s)
     }
 
     /// Wipes the conversation and starts fresh in the same session.
     func clear(_ s: AgentSession) {
-        guard s.supportsTerminalControl, codexReady(s, for: "start a new conversation") else { return }
-        send(s.provider == .codex ? "/new" : "/clear", to: s)
+        guard s.supportsTerminalControl, readyForCommand(s, for: "start a new conversation") else { return }
+        switch s.provider {
+        case .claude: send("/clear", to: s)
+        case .codex, .lmStudio: send("/new", to: s)
+        }
     }
 
     func compactIdle() {
@@ -550,15 +573,34 @@ final class SessionStore {
         attempt { try TerminalControl.send(tty: try tty(s), text: "/effort \(level)") }
     }
 
-    /// Let the installed CLI choose supported models and effort levels for its account.
+    /// Let the installed CLI choose supported models and effort levels for its account:
+    /// Codex's `/model`, or opencode's `/models` picker. The picker is left open in the
+    /// terminal, which is brought to the front.
     func chooseCodexModel(_ s: AgentSession) {
-        guard s.provider == .codex, s.supportsTerminalControl, codexReady(s, for: "change its model") else { return }
-        send("/model", to: s)
+        let command: String
+        switch s.provider {
+        case .claude: return
+        case .codex: command = "/model"
+        case .lmStudio: command = "/models"
+        }
+        guard s.supportsTerminalControl, readyForCommand(s, for: "change its model") else { return }
+        send(command, to: s)
         if errorMessage == nil { focus(s) }
     }
 
+    /// opencode takes two Escapes to abort a turn, and only while it is working: at its idle
+    /// prompt Escape does something else, and at a permission prompt it rejects the request.
     func interrupt(_ s: AgentSession) {
-        attempt { try TerminalControl.interrupt(tty: try tty(s)) }
+        switch s.provider {
+        case .claude, .codex:
+            attempt { try TerminalControl.interrupt(tty: try tty(s)) }
+        case .lmStudio:
+            guard rawSessions.first(where: { $0.id == s.id })?.state == .working else {
+                errorMessage = "\(s.provider.title) is not working on a turn, so there is nothing to interrupt."
+                return
+            }
+            attempt { try TerminalControl.interrupt(tty: try tty(s), presses: 2) }
+        }
     }
 
     func focus(_ s: AgentSession) {
@@ -629,6 +671,92 @@ final class SessionStore {
                 let tty = try TerminalControl.launch(directory: directory, prompt: task, model: model, effort: effort,
                                                      permissionMode: permissionMode, name: name, continueLast: continueLast)
                 if trustFolder { answerTrust(tty: tty, attemptsLeft: 15) }
+            }
+        }
+    }
+
+    // MARK: LM Studio
+
+    /// Whether LM Studio and its local server are up, and what is loaded. Refreshed off the
+    /// main thread at most every ten seconds, from the two-second scan.
+    var lmStudio = LMStudioStatus()
+    /// True while a start or stop is in flight, so the buttons can show progress.
+    var lmStudioBusy = false
+    /// Model ids opencode is set up to use through LM Studio, for the launcher. Read from
+    /// opencode's config with each status check, not on every view update.
+    private(set) var lmStudioModels: [String] = []
+    @ObservationIgnored private var lastLMStudioCheck = Date.distantPast
+    @ObservationIgnored private var checkingLMStudio = false
+    @ObservationIgnored private let lmStudioQueue = DispatchQueue(label: "agentdeck.lmstudio", qos: .utility)
+
+    func refreshLMStudio(force: Bool = false) {
+        // `lms` is a whole program to start: every ten seconds while an LM Studio session is
+        // open, once a minute otherwise. Views that show the status ask for it when they appear.
+        let interval: TimeInterval = sessions.contains { $0.provider == .lmStudio } ? 10 : 60
+        guard !checkingLMStudio, !lmStudioBusy, force || Date().timeIntervalSince(lastLMStudioCheck) > interval else { return }
+        checkingLMStudio = true
+        lastLMStudioCheck = Date()
+        lmStudioQueue.async {
+            let status = LMStudioControl.status()
+            let models = LMStudioControl.configuredModels()
+            DispatchQueue.main.async {
+                self.checkingLMStudio = false
+                self.show(status, models: models)
+            }
+        }
+    }
+
+    private func show(_ status: LMStudioStatus, models: [String]) {
+        if lmStudio != status { lmStudio = status }
+        if lmStudioModels != models { lmStudioModels = models }
+    }
+
+    /// Opens LM Studio if it is not running and starts its local server. The server takes a
+    /// moment to come up, so its status is checked a few times, for up to about fifteen seconds.
+    func startLMStudio() {
+        runLMStudio(until: { $0.serverRunning }) { try LMStudioControl.start() }
+    }
+
+    /// Stops the local server; the app and any loaded model are left alone.
+    func stopLMStudioServer() {
+        runLMStudio(until: { !$0.serverRunning }) { try LMStudioControl.stopServer() }
+    }
+
+    private func runLMStudio(until done: @escaping (LMStudioStatus) -> Bool, _ work: @escaping () throws -> Void) {
+        guard !lmStudioBusy else { return }
+        lmStudioBusy = true
+        lmStudioQueue.async {
+            var message: String?
+            do { try work() } catch { message = error.localizedDescription }
+            var status = LMStudioControl.status()
+            if message == nil {
+                for _ in 0..<5 where !done(status) {
+                    Thread.sleep(forTimeInterval: 3)
+                    status = LMStudioControl.status()
+                }
+            }
+            let models = LMStudioControl.configuredModels()
+            DispatchQueue.main.async {
+                self.lmStudioBusy = false
+                self.lastLMStudioCheck = Date()
+                self.errorMessage = message
+                self.show(status, models: models)
+            }
+        }
+    }
+
+    /// Opens one iTerm tab per task running opencode on an LM Studio model, or one tab with
+    /// no prompt when every task is blank.
+    func launchLMStudio(tasks: [String], directory: String, model: String?) {
+        let prompts = tasks.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        // Never left to opencode's own default, which may be a paid provider rather than LM Studio.
+        guard let model = model ?? lmStudioModels.first else {
+            errorMessage = "opencode has no LM Studio models in its config, so there is nothing to start. Add them under provider.lmstudio in opencode.json."
+            return
+        }
+        attempt {
+            for prompt in prompts.isEmpty ? [""] : prompts {
+                try TerminalControl.launchOpenCode(directory: directory, prompt: prompt, model: model)
             }
         }
     }

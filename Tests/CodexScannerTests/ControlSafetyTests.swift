@@ -48,4 +48,28 @@ final class ControlSafetyTests: XCTestCase {
         XCTAssertTrue(masked.info.feed[1].failed, "a failed step stays marked")
         XCTAssertEqual(masked.info.feed[2].text, "Conversation compacted")
     }
+
+    func testPrivacyModeHidesAnLMStudioChat() {
+        var info = TranscriptInfo()
+        info.title = "Secret refactor"
+        info.lastPrompt = "the secret plan"
+        info.feed = [
+            FeedItem(id: "1", kind: .user, title: "", text: "the secret plan", time: nil),
+            FeedItem(id: "2", kind: .assistant, title: "", text: "Working on secret.swift", time: nil),
+            FeedItem(id: "3", kind: .tool, title: "bash", text: "grep secret", time: nil),
+        ]
+        var session = AgentSession(pid: 1, sessionId: "ses_0123456789abAbCdEfGhIj0123", cwd: "/Users/me/secret-repo",
+                                   name: "secret-name", status: "idle", kind: "interactive", version: "1.18.0",
+                                   startedAt: Date(), statusUpdatedAt: Date(), tty: nil, transcriptPath: nil, info: info, subagents: [])
+        session.provider = .lmStudio
+        session.icon = "🔒"
+        let masked = SessionStore.masked(session, number: 2)
+        XCTAssertEqual(masked.provider, .lmStudio)
+        XCTAssertNil(masked.icon)
+        let shown = [masked.displayTitle, masked.plainTitle, masked.name, masked.shortCwd, masked.info.lastPrompt ?? ""]
+            + masked.info.feed.map(\.text) + [masked.info.currentActivity ?? ""]
+        for text in shown {
+            XCTAssertFalse(text.lowercased().contains("secret"), "\(text) leaks in Privacy Mode")
+        }
+    }
 }

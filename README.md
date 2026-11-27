@@ -61,7 +61,7 @@ The app is ad-hoc signed. The first time you use a control, macOS asks whether A
 
 ## How it works
 
-AgentDeck reads files Claude Code and Codex already write. It does not talk to a model and uses none of your plan.
+AgentDeck reads files Claude Code, Codex and opencode already write. It does not talk to a model and uses none of your plan.
 
 | What | Where it comes from |
 | --- | --- |
@@ -69,6 +69,9 @@ AgentDeck reads files Claude Code and Codex already write. It does not talk to a
 | Saved Codex chat titles and folders | Read-only SQLite metadata in `~/.codex/`, loaded on demand |
 | Saved Claude conversations | Main project transcripts and sessions indexes in `~/.claude/projects/`, loaded on demand |
 | Codex model, context, tokens and rate-limit snapshots | Local rollout files in `~/.codex/sessions/`; no OpenAI API requests |
+| Live LM Studio sessions | `opencode` processes with a real TTY, matched by folder (or a `--session` argument) to sessions in opencode's read-only SQLite store, `~/.local/share/opencode/opencode.db`. Only sessions whose model provider is `lmstudio` are shown |
+| LM Studio session model, activity, tokens, context | The same store, read with bounded queries; a likely permission prompt is inferred from `~/.local/share/opencode/log/opencode.log` |
+| Whether LM Studio and its server are up, loaded models | LM Studio's own `lms server status` and `lms ps`, about every ten seconds while the app is open. Start and Stop Server run `lms server start` / `stop` |
 | Live Claude sessions, state, Remote Control | `~/.claude/sessions/<pid>.json` |
 | Model, effort, activity, tokens | Session transcripts in `~/.claude/projects/`, read from the tail and counted incrementally |
 | Subagents | `<session>/subagents/*.meta.json` |
@@ -78,7 +81,7 @@ AgentDeck reads files Claude Code and Codex already write. It does not talk to a
 | Context window size, cost, cache hits | A status line script (optional, see below) |
 | Plan limits and model caps | Anthropic's usage endpoint (optional, see below) |
 
-Input works by finding the agent's iTerm tab through the TTY of its `claude` or `codex` process and typing into it with AppleScript. Resume launches the provider's own CLI in a new tab, in the conversation's original folder.
+Input works by finding the agent's iTerm tab through the TTY of its `claude`, `codex` or `opencode` process and typing into it with AppleScript. Resume launches the provider's own CLI in a new tab, in the conversation's original folder.
 
 ### Optional data sources
 
@@ -117,7 +120,7 @@ AgentDeck --write-usage-script        # write the status line script without tou
 - Codex Chat History excludes archived, attached child, and subagent chats. Working state is inferred conservatively from locally recorded turns; older unfinished turns are unknown. Handle approval prompts and provider-specific controls in the terminal.
 - Codex output-per-minute charts show observed local snapshot deltas and can be incomplete for activity before AgentDeck started or outside the bounded recent log tail.
 - Codex data formats are internal and can change. Missing model, context, usage or rate-limit data is left unavailable instead of inferred from Claude values.
-- opencode and LM Studio sessions are not shown yet.
+- LM Studio is shown through opencode terminal sessions only: chats in LM Studio's own window, and opencode sessions on other providers, are not shown. opencode's permission prompts cannot be answered from AgentDeck, and are detected on a best-effort basis.
 - Controls need iTerm2.
 - Slash commands (`/compact`, `/clear`, `/model`, `/effort`, `/remote-control`) are typed into the session like any other text. This is confirmed to work on an idle agent; whether a slash command takes effect while the agent is mid-turn is not confirmed.
 - Questions with several parts, multi-select, or a typed answer are shown but must be answered in the terminal.
@@ -134,6 +137,9 @@ Sources/AgentDeck/
   Scanner.swift           Claude registry, transcript tail, token counting
   CodexScanner.swift      live Codex terminals and read-only SQLite/rollout data
   CodexProcesses.swift    native interactive terminal process discovery
+  OpenCodeScanner.swift   live opencode terminals on LM Studio, read-only SQLite store
+  OpenCodeProcesses.swift opencode terminal process discovery
+  LMStudioControl.swift   LM Studio status, start and stop through `lms`
   ClaudeHistoryScanner.swift  saved Claude chat metadata
   HistoryView.swift       search and resume saved conversations
   TerminalControl.swift   iTerm AppleScript: send, interrupt, focus, launch, trust prompt

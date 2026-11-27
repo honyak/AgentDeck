@@ -54,6 +54,18 @@ enum DeckCrew {
         return current.first { $0 != last } ?? current.first
     }
 
+    /// How many of each provider are aboard, for the top bar. Claude and Codex always show;
+    /// LM Studio only once one of its sessions is aboard.
+    static func providerCounts(_ sessions: [AgentSession]) -> String {
+        AgentProvider.allCases.compactMap { provider in
+            let count = sessions.filter { $0.provider == provider }.count
+            switch provider {
+            case .claude, .codex: return "\(count) \(provider.title.uppercased())"
+            case .lmStudio: return count > 0 ? "\(count) LM STUDIO" : nil
+            }
+        }.joined(separator: " · ")
+    }
+
     /// Whoever has been waiting on you longest; the ship's cat keeps them company.
     static func longestWaiting(_ sessions: [AgentSession]) -> String? {
         sessions.filter { $0.state == .needsYou }.min { $0.statusUpdatedAt < $1.statusUpdatedAt }?.id
@@ -165,7 +177,7 @@ struct DeckView: View {
                     Spacer(minLength: 4)
                     Button("All terminals") { selected = nil; helmOpen = true }
                         .buttonStyle(.plain)
-                        .help("Browse every live Claude and Codex terminal")
+                        .help("Browse every live terminal")
                 }
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(pal[3])
@@ -291,7 +303,7 @@ struct DeckView: View {
     private func hud(_ pal: DeckPalette) -> some View {
         let working = store.workingCount
         let needy = store.sessions.filter { $0.state == .needsYou }.count
-        let providers = "\(store.sessions(for: .claude).count) CLAUDE · \(store.sessions(for: .codex).count) CODEX"
+        let providers = DeckCrew.providerCounts(store.sessions)
         let status = store.sessions.isEmpty ? "IN PORT"
             : working > 0 ? "UNDER WAY · \(working)/\(store.sessions.count) AT WORK · \(Format.tokens(pace).uppercased()) TOK/MIN"
             : "AT ANCHOR · NO ACTIVE TURNS"
@@ -514,10 +526,12 @@ struct DeckChat: View {
                     if session.state == .working {
                         DeckCommand("INTERRUPT", pal: pal) { store.interrupt(session) }
                     }
-                    DeckCommand("RENAME", pal: pal) { store.beginEdit(session) }
+                    // The sheet offers only the icon where the provider cannot be renamed from here.
+                    DeckCommand(session.provider.canRename ? "RENAME" : "ICON", pal: pal) { store.beginEdit(session) }
                 }
                 HStack(spacing: 5) {
-                    if session.provider == .claude {
+                    switch session.provider {
+                    case .claude:
                         DeckMenu("MODEL", pal: pal) {
                             ForEach(Choices.models, id: \.self) { alias in
                                 Button(alias.capitalized) { store.setModel(alias, for: session) }
@@ -528,11 +542,15 @@ struct DeckChat: View {
                                 Button(level) { store.setEffort(level, for: session) }
                             }
                         }
-                    } else {
+                    case .codex:
                         DeckCommand("MODEL / EFFORT", pal: pal) { store.chooseCodexModel(session) }
+                    case .lmStudio:
+                        // Opens opencode's own model picker in the terminal; there is no effort setting.
+                        DeckCommand("MODEL", pal: pal) { store.chooseCodexModel(session) }
+                            .help("Choose the model in the terminal, from those LM Studio serves")
                     }
                     DeckMenu("MORE", pal: pal) {
-                        Button(session.provider == .codex ? "New Conversation…" : "Clear Conversation…") {
+                        Button(session.provider == .claude ? "Clear Conversation…" : "New Conversation…") {
                             store.confirmation = .init(kind: .clear, session: session)
                         }
                         Button("Stop Agent…", role: .destructive) {
@@ -694,7 +712,7 @@ struct DeckLegend: View {
             ("Tick overhead", "Finished a turn in the last few seconds."),
             ("Letter on the desk", "Finished a turn you have not opened yet."),
             ("Strolling, or Zzz", "Idle. Asleep after ten minutes."),
-            ("Headwear", "Captain's hat: Fable or Mythos. Bandana: Opus. Cap: Sonnet. Bare head: Haiku or another model. Headset: Codex."),
+            ("Headwear", "Captain's hat: Fable or Mythos. Bandana: Opus. Cap: Sonnet. Bare head: Haiku or another model. Headset: Codex. Headlamp with an indigo lens: LM Studio."),
         ]),
         ("THE STATION", [
             ("The card", "Name, state and how long it has been in it, model, and context used. Blue: working. Orange with a pulsing edge: needs you. Green: a reply you have not opened. The bar turns yellow at 60% and red at 85%."),
@@ -707,7 +725,7 @@ struct DeckLegend: View {
             ("Speed and wake", "Output tokens a minute across every chat. At anchor when nobody is working."),
             ("Casks at the bow", "Plan limits, in the order of the bars above (the three nearest to spent, when there are more). Each drains as its limit is spent and flickers past 80%."),
             ("Rain", "A plan limit is past 80%. Heavier as it nears 100%."),
-            ("The wheel", "Opens the bridge: who is waiting on you, one order for all idle Claude agents, and the Deck's colours, motion, weather and sound."),
+            ("The wheel", "Opens the bridge: who is waiting on you, one order for all idle Claude agents, LM Studio's server when it is installed, and the Deck's colours, motion, weather and sound."),
             ("The bell", "Click it to be taken to whoever is waiting: those who need you first, longest wait first, then unopened replies. It sways while anyone needs you."),
             ("The whale", "Is a whale. Poke it."),
             ("Open water", "Click it."),
@@ -807,6 +825,7 @@ struct DeckBridge: View {
                 .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 1.5))
                 DeckCommand("COMPACT IDLE CLAUDE", pal: pal) { store.compactIdle() }
             }
+            if store.lmStudio.installed { section("LM STUDIO") { lmStudio } }
             section("THE DECK") {
                 Text("COLOURS").foregroundStyle(pal[1])
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 6)], alignment: .leading, spacing: 6) {
@@ -852,6 +871,36 @@ struct DeckBridge: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What LM Studio's local server is doing, in a line, for the bridge.
+    static func lmStudioState(_ status: LMStudioStatus) -> String {
+        guard status.serverRunning else { return status.appRunning ? "SERVER OFF" : "APP CLOSED" }
+        var words = ["SERVER ON"] + (status.port.map { ["\($0)"] } ?? [])
+        if let model = status.loadedModels.first.map(Format.modelName) {
+            words.append(status.loadedModels.count > 1 ? "\(model) +\(status.loadedModels.count - 1)" : model)
+        }
+        return words.joined(separator: " · ")
+    }
+
+    private var lmStudio: some View {
+        HStack(spacing: 6) {
+            Text(Self.lmStudioState(store.lmStudio))
+                .lineLimit(1).truncationMode(.middle)
+                .help(store.lmStudio.loadedModels.joined(separator: "\n"))
+            Spacer(minLength: 4)
+            if store.lmStudioBusy { ProgressView().controlSize(.small) }
+            Group {
+                if store.lmStudio.serverRunning {
+                    DeckCommand("STOP SERVER", pal: pal) { store.stopLMStudioServer() }
+                } else {
+                    DeckCommand("START", pal: pal) { store.startLMStudio() }
+                        .help(store.lmStudio.appRunning ? "Start LM Studio's local server" : "Open LM Studio and start its local server")
+                }
+            }
+            .disabled(store.lmStudioBusy)
+            .opacity(store.lmStudioBusy ? 0.5 : 1)
+        }
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

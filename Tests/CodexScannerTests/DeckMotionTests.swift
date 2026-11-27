@@ -119,6 +119,54 @@ final class DeckMotionTests: XCTestCase {
         XCTAssertNil(DeckCrew.nextWaiting([], previous: ["N1"], last: "N1"))
     }
 
+    func testTheDemoCrewsEveryProviderAndTheTopBarCountsThem() {
+        let demo = DeckDemo.sessions
+        XCTAssertEqual(Set(demo.map(\.provider)), Set(AgentProvider.allCases))
+        XCTAssertEqual(demo.first { $0.provider == .lmStudio }?.state, .working)
+        // `--render-chat` draws sessions 0 and 1, and `--bridge` marks 5 unread: they stay Claude, Claude, Codex.
+        XCTAssertEqual([demo[0], demo[1], demo[5]].map(\.provider), [.claude, .claude, .codex])
+        XCTAssertEqual(DeckCrew.providerCounts(demo), "5 CLAUDE · 1 CODEX · 1 LM STUDIO")
+        // Without LM Studio aboard the bar reads as it always has.
+        XCTAssertEqual(DeckCrew.providerCounts(demo.filter { $0.provider != .lmStudio }), "5 CLAUDE · 1 CODEX")
+        XCTAssertEqual(DeckCrew.providerCounts([]), "0 CLAUDE · 0 CODEX")
+    }
+
+    func testSevenStationsEachHaveTheirOwnPlaceOnDeck() {
+        let demo = DeckDemo.sessions
+        for size in [CGSize(width: 900, height: 600), CGSize(width: 1200, height: 800)] {
+            let crew = DeckCrew.sessions(demo, size: size)
+            XCTAssertEqual(crew.count, 7, "every demo station fits at \(size)")
+            let layout = DeckLayout(size: size, ids: crew.map(\.id))
+            for cell in layout.cells {
+                let middle = CGPoint(x: CGFloat(cell.x + cell.w / 2) * layout.scale, y: CGFloat(cell.deskY) * layout.scale)
+                XCTAssertEqual(layout.cell(at: middle), cell.id)
+                XCTAssertLessThanOrEqual(CGFloat(layout.hullR + DeckLayout.bowLen + 6) * layout.scale, size.width)
+                XCTAssertLessThanOrEqual(CGFloat(layout.hullBottom + 8) * layout.scale, size.height)
+            }
+        }
+        // A small window shows fewer, but whoever is working or needs you comes first.
+        let small = DeckCrew.sessions(demo, size: CGSize(width: 420, height: 300))
+        XCTAssertFalse(small.isEmpty)
+        XCTAssertTrue(small.contains { $0.state == .needsYou })
+    }
+
+    func testTheBridgeSaysWhatLMStudiosServerIsDoing() {
+        var status = LMStudioStatus(installed: true)
+        XCTAssertEqual(DeckBridge.lmStudioState(status), "APP CLOSED")
+        status.appRunning = true
+        XCTAssertEqual(DeckBridge.lmStudioState(status), "SERVER OFF")
+        status.serverRunning = true
+        XCTAssertEqual(DeckBridge.lmStudioState(status), "SERVER ON")
+        status.port = 1234
+        status.loadedModels = ["qwen/qwen3-coder-next"]
+        XCTAssertEqual(DeckBridge.lmStudioState(status), "SERVER ON · 1234 · qwen3-coder-next")
+        status.loadedModels.append("openai/gpt-oss-120b")
+        XCTAssertEqual(DeckBridge.lmStudioState(status), "SERVER ON · 1234 · qwen3-coder-next +1")
+        // A server left running headless still reads as on.
+        status.appRunning = false
+        XCTAssertTrue(DeckBridge.lmStudioState(status).hasPrefix("SERVER ON"))
+    }
+
     func testEveryThemeShowsItsFoamAndDarkensWithItsShadow() {
         func light(_ color: Color) -> Double {
             let c = NSColor(color).usingColorSpace(.sRGB)!

@@ -208,13 +208,17 @@ struct ContentView: View {
 
 struct StatusDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// `.inactive` while another app is in front. In the sidebar's list each frame of the pulse
+    /// lays out the whole window, which cost about 15% of a core, so it pulses only while
+    /// AgentDeck is the app in use.
+    @Environment(\.controlActiveState) private var activeState
     let state: AgentState
 
     var body: some View {
         Image(systemName: "circle.fill")
             .font(.system(size: 9))
             .foregroundStyle(state.color)
-            .symbolEffect(.pulse, isActive: !reduceMotion && state == .working)
+            .symbolEffect(.pulse, isActive: !reduceMotion && activeState != .inactive && state == .working)
             .accessibilityHidden(true)
     }
 }

@@ -53,13 +53,15 @@ struct SubagentsView: View {
 }
 
 private struct SubagentRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var activeState
     let sub: Subagent
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: sub.finished ? "checkmark.circle" : "circle.dotted")
                 .foregroundStyle(sub.finished ? Color.secondary : Color.blue)
-                .symbolEffect(.pulse, isActive: !sub.finished)
+                .symbolEffect(.pulse, isActive: !reduceMotion && activeState != .inactive && !sub.finished)
             VStack(alignment: .leading, spacing: 2) {
                 Text(sub.description).lineLimit(1)
                 HStack(spacing: 6) {

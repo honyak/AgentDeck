@@ -7,7 +7,8 @@ final class SessionScanner {
     private let fm = FileManager.default
     private let claudeDir = NSHomeDirectory() + "/.claude"
     private var transcriptPathCache: [String: String] = [:]
-    private var infoCache: [String: (size: UInt64, mtime: Date, info: TranscriptInfo)] = [:]
+    /// Each live transcript's parser, kept between scans so only what was appended is read.
+    private var tails: [String: TranscriptTail] = [:]
     private var accumulators: [String: UsageAccumulator] = [:]
     private var touched = Set<String>()
 
@@ -58,7 +59,7 @@ final class SessionScanner {
             ))
         }
         let live = Set(result.compactMap(\.transcriptPath))
-        infoCache = infoCache.filter { live.contains($0.key) }
+        tails = tails.filter { live.contains($0.key) }
         accumulators = accumulators.filter { touched.contains($0.key) }
         return result.sorted { $0.startedAt < $1.startedAt }
     }
@@ -105,45 +106,102 @@ final class SessionScanner {
 
     // MARK: transcript parsing
 
-    private func readInfo(_ path: String) -> TranscriptInfo {
+    func readInfo(_ path: String) -> TranscriptInfo {
         guard let attrs = try? fm.attributesOfItem(atPath: path),
-              let size = (attrs[.size] as? NSNumber)?.uint64Value,
-              let mtime = attrs[.modificationDate] as? Date else { return TranscriptInfo() }
-        if let c = infoCache[path], c.size == size, c.mtime == mtime { return c.info }
-
-        // Transcripts reach tens of MB, so only the tail is read. Widen once if the
-        // tail held no model.
-        var info = parse(path: path, size: size, window: 4 << 20)
-        if info.model == nil, size > 4 << 20 {
-            info = parse(path: path, size: size, window: 16 << 20)
+              let size = (attrs[.size] as? NSNumber)?.uint64Value else { return TranscriptInfo() }
+        let file = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value
+        // A transcript only grows, so after the first read only the new part is parsed.
+        // A file that shrank was rewritten: start again.
+        if var tail = tails[path], size >= tail.offset, tail.file == file {
+            if size > tail.offset { append(path: path, to: &tail, size: size) }
+            tails[path] = tail
+            return tail.result
         }
-        infoCache[path] = (size, mtime, info)
-        return info
+        // Transcripts reach tens of MB, so the first read takes only the tail. Widen once if the
+        // tail held no model.
+        guard var tail = start(path: path, size: size, window: 4 << 20) else { return TranscriptInfo() }
+        if tail.info.model == nil, size > 4 << 20, let wider = start(path: path, size: size, window: 16 << 20) {
+            tail = wider
+        }
+        tail.file = file
+        tails[path] = tail
+        return tail.result
     }
 
+    /// Parses the last `window` bytes of a transcript, as one read.
+    /// A last line with no newline is taken as unfinished and left out, as it is for a live file.
     func parse(path: String, size: UInt64, window: UInt64) -> TranscriptInfo {
-        var info = TranscriptInfo()
-        guard let handle = FileHandle(forReadingAtPath: path) else { return info }
+        start(path: path, size: size, window: window)?.result ?? TranscriptInfo()
+    }
+
+    /// Reads the tail of a transcript and returns the parser, ready to take what is appended.
+    /// Nil if the file could not be read, so the next scan tries the tail again rather than the whole file.
+    private func start(path: String, size: UInt64, window: UInt64) -> TranscriptTail? {
+        var tail = TranscriptTail()
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? handle.close() }
         let offset = size > window ? size - window : 0
         try? handle.seek(toOffset: offset)
-        guard let data = try? handle.readToEnd() else { return info }
+        guard let data = try? handle.readToEnd() else { return nil }
+        tail.offset = offset + UInt64(data.count)
+        var start = data.startIndex
+        if offset > 0 {                                   // the first line is cut: skip to the next
+            guard let newline = data.firstIndex(of: 0x0A) else { return tail }
+            start = data.index(after: newline)
+        }
+        take(lines: data[start...], into: &tail)
+        return tail
+    }
 
-        var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
-        if offset > 0, !lines.isEmpty { lines.removeFirst() }  // partial first line
+    /// Reads what was appended since the last read.
+    private func append(path: String, to tail: inout TranscriptTail, size: UInt64) {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: tail.offset)
+        guard let data = try? handle.read(upToCount: Int(min(size - tail.offset, 64 << 20))), !data.isEmpty else { return }
+        tail.offset += UInt64(data.count)
+        take(lines: tail.carry + data, into: &tail)
+    }
 
-        let skipPrefixes = ["{\"type\":\"api-request", "{\"type\":\"data-flow", "{\"type\":\"file-history"]
-            .map { Array($0.utf8) }
-        var feed: [FeedItem] = []
-        var toolRows: [String: Int] = [:]          // tool call id -> its place in the feed
-        var boundaryNoted = false                   // the compaction about to be summarised is already in the feed
+    /// Parses every whole line, keeping an unfinished last line for next time.
+    private func take(lines data: Data, into tail: inout TranscriptTail) {
+        var start = data.startIndex
+        while let newline = data[start...].firstIndex(of: 0x0A) {
+            take(line: data[start..<newline], into: &tail)
+            start = data.index(after: newline)
+        }
+        tail.carry = Data(data[start...])
+        if tail.carry.count > 16 << 20 { tail.carry = Data() }   // a line this big is skipped anyway
+    }
 
-        for (index, line) in lines.enumerated() {
-            // Oversized lines are tool results carrying screenshots; nothing shown comes from them.
-            if line.count > 256 * 1024 || skipPrefixes.contains(where: { line.starts(with: $0) }) { continue }
-            guard let d = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                  let type = d["type"] as? String else { continue }
-            switch type {
+    private static let skipPrefixes = ["{\"type\":\"api-request", "{\"type\":\"data-flow", "{\"type\":\"file-history"]
+        .map { Data($0.utf8) }
+
+    private func take(line: Data, into tail: inout TranscriptTail) {
+        tail.lineIndex += 1
+        let index = tail.lineIndex
+        // Oversized lines are tool results carrying screenshots; nothing shown comes from them.
+        if line.isEmpty || line.count > 256 * 1024 || Self.skipPrefixes.contains(where: { line.starts(with: $0) }) { return }
+        guard let d = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              let type = d["type"] as? String else { return }
+        // Take the values out of `tail` while working on them, so appending does not copy the feed.
+        var info = tail.info
+        var feed = tail.feed; tail.feed = []
+        var toolRows = tail.toolRows; tail.toolRows = [:]
+        var boundaryNoted = tail.boundaryNoted
+        defer {
+            // Keep the feed bounded: the view shows the last 160.
+            if feed.count > 320 {
+                let drop = feed.count - 160
+                feed.removeFirst(drop)
+                toolRows = toolRows.compactMapValues { $0 >= drop ? $0 - drop : nil }
+            }
+            tail.info = info
+            tail.feed = feed
+            tail.toolRows = toolRows
+            tail.boundaryNoted = boundaryNoted
+        }
+        switch type {
             case "ai-title":
                 if let t = d["aiTitle"] as? String, !t.isEmpty { info.title = t }
             case "last-prompt":
@@ -151,8 +209,8 @@ final class SessionScanner {
             case "permission-mode":
                 if let m = d["permissionMode"] as? String { info.permissionMode = m }
             case "assistant":
-                if d["isSidechain"] as? Bool == true { continue }
-                guard let msg = d["message"] as? [String: Any] else { continue }
+                if d["isSidechain"] as? Bool == true { return }
+                guard let msg = d["message"] as? [String: Any] else { return }
                 if let m = msg["model"] as? String, !m.hasPrefix("<") { info.model = m }
                 if let e = d["effort"] as? String { info.effort = e }
                 if let u = msg["usage"] as? [String: Any] {
@@ -187,7 +245,7 @@ final class SessionScanner {
                 // not as a user record. (No transcript checked recorded one both ways.)
                 guard d["isSidechain"] as? Bool != true, let a = d["attachment"] as? [String: Any],
                       a["type"] as? String == "queued_command",
-                      (a["origin"] as? [String: Any])?["kind"] as? String == "human" else { continue }
+                      (a["origin"] as? [String: Any])?["kind"] as? String == "human" else { return }
                 var raw = a["prompt"] as? String ?? ""
                 if raw.isEmpty, let blocks = a["prompt"] as? [[String: Any]] {
                     raw = blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
@@ -198,7 +256,7 @@ final class SessionScanner {
                                          text: clip(shown.text, 4000), time: time))
                 }
             case "system":
-                guard d["subtype"] as? String == "compact_boundary", d["isSidechain"] as? Bool != true else { continue }
+                guard d["subtype"] as? String == "compact_boundary", d["isSidechain"] as? Bool != true else { return }
                 let meta = d["compactMetadata"] as? [String: Any] ?? [:]
                 let time = (d["timestamp"] as? String).flatMap(isoFractional.date)
                 let idle = time.flatMap { at in info.lastReplyAt.map { at.timeIntervalSince($0) } }
@@ -209,15 +267,15 @@ final class SessionScanner {
                                      time: time))
                 boundaryNoted = true
             case "user":
-                if d["isSidechain"] as? Bool == true || d["isMeta"] as? Bool == true { continue }
+                if d["isSidechain"] as? Bool == true || d["isMeta"] as? Bool == true { return }
                 if let b = d["gitBranch"] as? String, !b.isEmpty { info.gitBranch = b }
-                guard let msg = d["message"] as? [String: Any] else { continue }
+                guard let msg = d["message"] as? [String: Any] else { return }
                 let time = (d["timestamp"] as? String).flatMap(isoFractional.date)
                 if d["isCompactSummary"] as? Bool == true {
-                    if boundaryNoted { boundaryNoted = false; continue }
+                    if boundaryNoted { boundaryNoted = false; return }
                     feed.append(FeedItem(id: "\(d["uuid"] as? String ?? "\(index)")-compact", kind: .note, title: "",
                                          text: "Conversation compacted", time: time))
-                    continue
+                    return
                 }
                 var texts: [String] = []
                 if let s = msg["content"] as? String {
@@ -241,9 +299,6 @@ final class SessionScanner {
             default:
                 break
             }
-        }
-        info.feed = Array(feed.suffix(160))
-        return info
     }
 
     private func question(_ toolId: String, _ input: [String: Any]) -> PendingQuestion? {
@@ -491,5 +546,29 @@ final class UsageAccumulator {
         }
         currentId = id
         current = usage
+    }
+}
+
+/// One transcript's parser state, kept between scans so each scan reads only what was appended.
+struct TranscriptTail {
+    var info = TranscriptInfo()
+    var feed: [FeedItem] = []
+    /// Tool call id -> its place in `feed`.
+    var toolRows: [String: Int] = [:]
+    /// The compaction about to be summarised is already in the feed.
+    var boundaryNoted = false
+    /// Lines seen, for ids of records that carry no uuid.
+    var lineIndex = 0
+    /// Bytes of the file read so far.
+    var offset: UInt64 = 0
+    /// The file's number on disk: a different one at the same path is a new file.
+    var file: UInt64?
+    /// The start of a line not yet finished.
+    var carry = Data()
+
+    var result: TranscriptInfo {
+        var shown = info
+        shown.feed = Array(feed.suffix(160))
+        return shown
     }
 }

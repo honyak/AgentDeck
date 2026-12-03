@@ -16,7 +16,7 @@ A native macOS monitor for live Claude Code and Codex terminal sessions, with se
 - Usage per agent: output, input and cache tokens, replies, context window fill, cost at API prices, and cache hit rate.
 - Claude plan limits at the top: 5-hour, weekly across all models, and model caps such as the weekly Fable limit.
 - An Overview with charts: output tokens per minute, output by agent, and a card per agent with a context ring and sparkline.
-- An Environment tab per agent: model and harness, every `CLAUDE.md` / `AGENTS.md` / rules file that applies (with approximate token cost), project memory, MCP servers, hooks, plugins, custom agents, skills and permission rules. It opens with what the chat carried before your first message: the token count its first request reported, split by source (tools, MCP servers, skills list, system prompt, instruction files).
+- An Environment tab per agent that shows the whole stack it runs on, as twelve layers in the order a request is built (model, system prompt, instructions, memory, tools, skills, agents, hooks, permissions, plugins, settings, session context). Each layer says in plain words what it is and when it reaches the model. Where the chat's transcript records what was actually sent (system prompt, tools, connectors, instruction files, skills, failed MCP servers, hook blocks, cost), that is shown; what is only in your files is shown faded. It also shows what the chat carried before your first message: the token count its first request reported, split by source.
 - Compactions are explained in the feed (idle, context full, or yours), and a large idle Claude chat says when it is likely to be compacted for sitting unused.
 - A **Usage** tab: tokens over the last 7, 30 or 90 days by day, folder, model, and main chats against subagents, with a list of what is worth changing (very long turns, contexts written to the cache again, plugins and MCP servers that are loaded but never used). Claude Code only.
 - A menu bar item with working/total counts and your plan limits.
@@ -77,7 +77,8 @@ AgentDeck reads files Claude Code, Codex and opencode already write. It does not
 | Subagents | `<session>/subagents/*.meta.json` |
 | Before your first message | The opening records of the chat's transcript (attachments, the recorded request, the first reply's usage), read once |
 | Usage tab | Every transcript under `~/.claude/projects/`, chats and subagents. Read in full once when the tab is first opened, then only what was added |
-| Environment tab | `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json`, `~/.claude.json`, settings files |
+| Environment tab, what the chat got | The chat's transcript, which records each request's system prompt, tools, instruction files, skill and agent lists, request settings, hook blocks, refusals and cost. Read in full once when the tab opens, then only what was added, and only while the tab is open |
+| Environment tab, what the files say | `CLAUDE.md` and its `@imports`, `AGENTS.md`, `.claude/` (rules, agents, skills, commands, workflows, output styles, agent memory), `.mcp.json`, `~/.claude.json`, settings files, installed plugins in `~/.claude/plugins/`, and organisation policy in `/Library/Application Support/ClaudeCode/` |
 | Context window size, cost, cache hits | A status line script (optional, see below) |
 | Plan limits and model caps | Anthropic's usage endpoint (optional, see below) |
 
@@ -108,6 +109,7 @@ AgentDeck --check-sessions            # provider counts and activity health, wit
 AgentDeck --local-only                # open the UI without usage endpoint requests
 AgentDeck --dump                      # print both providers' scanned sessions
 AgentDeck --usage-report --days 30    # print the Usage tab's report (updates the history file)
+AgentDeck --render-environment out.png --demo   # draw the Environment tab (or --session <id> for a live chat)
 AgentDeck --send /dev/ttys003 "text"  # send text to a session through the same path the UI uses
 AgentDeck --launch-test <folder>      # open a blank session and answer the trust prompt
 AgentDeck --parse-usage < usage.json  # check the plan-limits parser against a saved response
@@ -143,7 +145,9 @@ Sources/AgentDeck/
   ClaudeHistoryScanner.swift  saved Claude chat metadata
   HistoryView.swift       search and resume saved conversations
   TerminalControl.swift   iTerm AppleScript: send, interrupt, focus, launch, trust prompt
-  Environment*.swift      what a folder's session will load
+  Environment*.swift      what a folder's session will load, and the Environment tab
+  RecordedEnvironment.swift  what a chat's transcript says it was actually sent
+  StackLayers.swift       the twelve layers every provider's environment is shown as
   PlanLimits.swift        Anthropic usage endpoint
   UsageHook.swift         status line script installer
   DropSupport.swift       drag-and-drop attachments, retention cleanup

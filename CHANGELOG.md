@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.15.0
+
+- The Environment tab shows twelve layers in the order a request is built, from what the chat's transcript records it was sent.
+- Privacy Mode covers the Environment tab. `--render-environment` draws it.
+
 ## 0.14.0
 
 - LM Studio sessions, through opencode, appear alongside Claude and Codex with the same controls.

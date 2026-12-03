@@ -30,6 +30,7 @@ enum Main {
                   subagents \(s.runningSubagents) running / \(s.subagents.count) listed · feed \(s.info.feed.count) items
                   now: \(String((s.info.currentActivity ?? "—").prefix(110)))
                   before first message: \(s.transcriptPath.flatMap { SetupCostReader.read(path: $0) }.map { c in "\(Format.tokens(c.tokens)) = " + c.parts.map { "\($0.name) \(Format.tokens($0.tokens))" }.joined(separator: ", ") + " | heaviest: " + c.heaviest.map { "\($0.name) \(Format.tokens($0.tokens))" }.joined(separator: ", ") } ?? "not available")
+                  recorded: \(s.provider == .claude ? s.transcriptPath.map { p in let e = RecordedEnvironmentReader.read(path: p); return "\(e.requests) requests · v\(e.harnessVersion ?? "?") · \(e.tools.count) tools sent, \(e.deferredNames.count) held back · \(e.instructionFiles.count) instruction files · \(e.skillNames.count) skills (\(e.invokedSkills.count) used) · \(e.agentTypes.count) agent types · MCP servers \(Set((e.tools.map(\.name) + e.deferredNames).compactMap(RecordedEnvironment.server(of:))).sorted().joined(separator: ", "))" + (e.failedMcpServers.isEmpty ? "" : " · failed: " + e.failedMcpServers.joined(separator: ", ")) + " · \(e.compactions) compactions" } ?? "no transcript" : "n/a")
                   open question: \(s.info.question.map { "\($0.items.count) part(s), \($0.items.first?.options.count ?? 0) options, answerable here: \($0.answerableHere)" } ?? "none")
 
                 """)
@@ -129,6 +130,47 @@ enum Main {
         }
         // `AgentDeck --render-chat out.png [--palette harbor] [--size 440x900]` draws the Deck's conversation
         // for a made-up session, to check how replies are formatted.
+        // `AgentDeck --render-environment out.png [--demo | --session <id prefix>] [--privacy] [--dark] [--size 1100x2400]`
+        // draws a chat's Environment tab. The demo is made up; `--session` reads a live Claude chat on this Mac.
+        if let i = CommandLine.arguments.firstIndex(of: "--render-environment"), CommandLine.arguments.count > i + 1 {
+            let args = CommandLine.arguments
+            func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+            let dims = (value("--size") ?? "1100x2600").split(separator: "x").compactMap { Double($0) }
+            let privacy = args.contains("--privacy")
+            var report = EnvironmentDemo.report
+            var recorded: RecordedEnvironment? = EnvironmentDemo.recorded
+            var facts = EnvironmentDemo.facts
+            var cost: SetupCost?
+            if let prefix = value("--session") {
+                let live = SessionScanner().scan().filter(\.isLiveTerminal)
+                guard var session = live.first(where: { $0.sessionId.hasPrefix(prefix) }) ?? (prefix == "latest" ? live.first : nil) else {
+                    print("no live Claude chat matches \(prefix)"); return
+                }
+                if privacy { session = SessionStore.masked(session, number: 1) }
+                report = EnvironmentInspector.inspect(session.cwd)
+                recorded = session.transcriptPath.map { RecordedEnvironmentReader.read(path: $0) }
+                cost = session.transcriptPath.flatMap { SetupCostReader.read(path: $0) }
+                facts = SessionFacts(session: session)
+            }
+            MainActor.assumeIsolated {
+                let view = EnvironmentStack(sections: ClaudeStack.build(report: report, recorded: recorded, facts: facts, privacy: privacy),
+                                            cost: cost, window: facts.contextWindow, recorded: recorded.map { !$0.isEmpty } ?? false,
+                                            renderOnly: true, privacy: privacy)
+                    .frame(width: dims.first ?? 1100, height: dims.last ?? 2600, alignment: .top)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .environment(\.colorScheme, args.contains("--dark") ? .dark : .light)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                if let tiff = renderer.nsImage?.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: args[i + 1]))
+                    print("wrote \(args[i + 1])")
+                } else {
+                    print("failed to render")
+                }
+            }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--render-chat"), CommandLine.arguments.count > i + 1 {
             let args = CommandLine.arguments
             func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }

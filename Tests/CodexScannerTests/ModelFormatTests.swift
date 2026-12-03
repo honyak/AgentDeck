@@ -30,4 +30,13 @@ final class ModelFormatTests: XCTestCase {
         }
         XCTAssertEqual(Format.modelColor("gpt-5"), .teal)
     }
+
+    /// Relative-time texts tick together only if every date sits on a whole second.
+    func testWholeSecondDropsTheFractionOnly() {
+        let date = Date(timeIntervalSinceReferenceDate: 812_345_678.937)
+        XCTAssertEqual(date.wholeSecond.timeIntervalSinceReferenceDate, 812_345_678)
+        XCTAssertEqual(date.wholeSecond.wholeSecond, date.wholeSecond)
+        let before = Date(timeIntervalSinceReferenceDate: -12.25)
+        XCTAssertEqual(before.wholeSecond.timeIntervalSinceReferenceDate, -13)
+    }
 }

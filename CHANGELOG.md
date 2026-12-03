@@ -2,6 +2,10 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.15.2
+
+- Relative times tick together, and minor updates wait while no window is visible.
+
 ## 0.15.1
 
 - Lower background CPU: the working-chat pulse runs only while the app is in front, and transcripts are read only where they grew.

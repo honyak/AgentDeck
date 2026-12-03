@@ -262,7 +262,7 @@ struct AgentRow: View {
                 Text(session.state.label)
                     .foregroundStyle(session.state.color)
                 Text("·")
-                Text(session.statusUpdatedAt, style: .relative)
+                Text(session.statusUpdatedAt.wholeSecond, style: .relative)
                 Text("·")
                 Text(session.shortCwd).lineLimit(1).truncationMode(.head)
                 if session.runningSubagents > 0 {

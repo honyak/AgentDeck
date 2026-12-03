@@ -255,6 +255,29 @@ enum Main {
             }
             return
         }
+        // `AgentDeck --render-overview out.png [--size 1180x1500] [--dark]` draws the Overview from the demo sessions.
+        // `AgentDeck --measure-overview [--updates 200 | --idle 10] [--whole-window]` measures its CPU cost; see OverviewBenchmark.
+        // Neither shows a window.
+        let args = CommandLine.arguments
+        func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+        func size(_ fallback: String) -> CGSize {
+            let dims = (value("--size") ?? fallback).split(separator: "x").compactMap { Double($0) }
+            return CGSize(width: dims.first ?? 1180, height: dims.last ?? 900)
+        }
+        if let out = value("--render-overview") {
+            MainActor.assumeIsolated {
+                let ok = OverviewBenchmark.render(to: out, size: size("1180x1500"), dark: args.contains("--dark"))
+                print(ok ? "wrote \(out)" : "failed to render")
+            }
+            return
+        }
+        if args.contains("--measure-overview") {
+            MainActor.assumeIsolated {
+                OverviewBenchmark.run(updates: value("--updates").flatMap { Int($0) } ?? 200, idle: value("--idle").flatMap { Double($0) },
+                                      size: size("1180x900"), wholeWindow: args.contains("--whole-window"))
+            }
+            return
+        }
         AgentDeckApp.main()
     }
 }

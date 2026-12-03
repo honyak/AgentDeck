@@ -45,7 +45,8 @@ render() {
   # The dark theme draws through its own colours for the boards, marks and panels.
   .build/debug/AgentDeck --render-deck "$OUT/night.png" --demo --size 900x600 --palette night --storm 0.5 &&
   .build/debug/AgentDeck --render-chat "$OUT/nightchat.png" --palette night &&
-  for f in deck small chat night nightchat; do [[ $(stat -f%z "$OUT/$f.png") -gt 5000 ]] || return 1; done
+  .build/debug/AgentDeck --render-overview "$OUT/overview.png" &&
+  for f in deck small chat night nightchat overview; do [[ $(stat -f%z "$OUT/$f.png") -gt 5000 ]] || return 1; done
 }
 version() { [[ "$(cat VERSION)" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] && grep -q "^## $(cat VERSION)" CHANGELOG.md; }
 

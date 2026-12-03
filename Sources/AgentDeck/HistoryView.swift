@@ -180,7 +180,7 @@ private struct HistoryRow: View {
                     .lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
                     Text("Last activity")
-                    Text(session.statusUpdatedAt, style: .relative)
+                    Text(session.statusUpdatedAt.wholeSecond, style: .relative)
                     Text("ago")
                     if let model = session.info.model {
                         Text("·")

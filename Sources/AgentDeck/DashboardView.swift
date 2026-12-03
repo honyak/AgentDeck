@@ -199,7 +199,7 @@ struct AgentCard: View {
                     HStack(spacing: 4) {
                         Text(session.state.label).foregroundStyle(session.state.color)
                         Text("·")
-                        Text(session.statusUpdatedAt, style: .relative)
+                        Text(session.statusUpdatedAt.wholeSecond, style: .relative)
                     }
                     if session.info.contextTokens != nil, session.contextWindow > 0 {
                         Text("\(Format.tokens(session.info.contextTokens)) of \(session.contextWindowIsExact ? "" : "~")\(Format.tokens(session.contextWindow)) context")
@@ -272,9 +272,9 @@ struct PlanUsageCard: View {
                 Text("Claude plan usage").font(.headline)
                 Spacer()
                 if let report = store.planLimits {
-                    Text("updated \(report.fetched, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
+                    Text("updated \(report.fetched.wholeSecond, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
                 } else if let plan = store.planUsage {
-                    Text("updated \(plan.updated, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
+                    Text("updated \(plan.updated.wholeSecond, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
                 }
                 Button {
                     store.refreshPlanLimits(force: true)
@@ -366,7 +366,7 @@ struct CodexPlanUsageCard: View {
                 Text("Codex plan usage").font(.headline)
                 Spacer()
                 if let usage = store.codexPlanUsage {
-                    Text("updated \(usage.updated, style: .relative) ago")
+                    Text("updated \(usage.updated.wholeSecond, style: .relative) ago")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

@@ -230,7 +230,7 @@ struct AgentDetailView: View {
                     Label(mode, systemImage: "lock.shield")
                 }
                 Label {
-                    Text(session.startedAt, style: .relative)
+                    Text(session.startedAt.wholeSecond, style: .relative)
                 } icon: {
                     Image(systemName: "clock")
                 }

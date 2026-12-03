@@ -144,9 +144,65 @@ final class SessionStore {
                 + openCodeScanner.scan().filter(ownsTerminal)
             DispatchQueue.main.async {
                 self.scanning = false
-                self.apply(result)
+                self.take(result)
             }
         }
+    }
+
+    // MARK: background pacing
+
+    /// Each update redraws the whole window (charts, cards, feed). When no AgentDeck window
+    /// can be seen (hidden, minimised, or covered by other windows) and AgentDeck is not the
+    /// app in use, a scan is shown at once only when something worth noticing changed: a chat
+    /// started, stopped, changed state, asked a question, was renamed or moved terminal.
+    /// Token counts, charts and activity text catch up every `backgroundInterval`, and at once
+    /// when a window comes into view or AgentDeck comes to the front. A window left visible
+    /// beside the terminal stays live.
+    static let backgroundInterval: TimeInterval = 10
+    @ObservationIgnored private var lastApplied = Date.distantPast
+    @ObservationIgnored private var lastAppliedKey: [String] = []
+    @ObservationIgnored private var held: [AgentSession]?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    /// What, if changed, is shown straight away even in the background.
+    static func noticeKey(_ sessions: [AgentSession]) -> [String] {
+        sessions.map { "\($0.id)|\($0.status)|\($0.info.question?.toolUseId ?? "")|\($0.name)|\($0.info.title ?? "")|\($0.runningSubagents)|\($0.pid)|\($0.tty ?? "")" }
+    }
+
+    /// Whether a scan in the background may wait for the next catch-up.
+    static func mayHold(key: [String], lastKey: [String], since: TimeInterval, seen: Bool) -> Bool {
+        !seen && key == lastKey && since < backgroundInterval
+    }
+
+    /// AgentDeck is in use, or one of its windows is at least partly on screen.
+    private var seen: Bool {
+        guard let app = NSApp else { return true }
+        return app.isActive || app.windows.contains {
+            $0.isVisible && $0.occlusionState.contains(.visible) && !$0.isKind(of: NSPanel.self) && $0.canBecomeMain
+        }
+    }
+
+    private func take(_ result: [AgentSession]) {
+        let key = Self.noticeKey(result)
+        if Self.mayHold(key: key, lastKey: lastAppliedKey, since: Date().timeIntervalSince(lastApplied),
+                        seen: seen) {
+            held = result
+            if observers.isEmpty {
+                for name in [NSApplication.didBecomeActiveNotification, NSWindow.didChangeOcclusionStateNotification] {
+                    observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            guard let self, let held = self.held, self.seen else { return }
+                            self.take(held)
+                        }
+                    })
+                }
+            }
+            return
+        }
+        held = nil
+        lastApplied = Date()
+        lastAppliedKey = key
+        apply(result)
     }
 
     /// Privacy mode hides what your chats are about (titles, messages, folders) so the

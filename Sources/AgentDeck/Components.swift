@@ -20,6 +20,17 @@ extension AgentProvider {
     }
 }
 
+extension Date {
+    /// This date dropped to the whole second, for `Text(date, style: .relative)`.
+    ///
+    /// A relative text redraws every second, counted from its own date. Chats' dates fall at
+    /// different fractions of a second, so each text re-laid out the whole window at its own
+    /// moment: seven chats meant seven layouts a second, about 18% of a core with the window
+    /// idle on the Overview. On whole seconds they all tick together, once a second. What they
+    /// show differs from the exact date by under a second.
+    var wholeSecond: Date { Date(timeIntervalSinceReferenceDate: timeIntervalSinceReferenceDate.rounded(.down)) }
+}
+
 /// What AgentDeck can do for a provider's chats. Each is a switch so a new provider has to choose.
 extension AgentProvider {
     /// Model, effort and Remote Control are set by typing Claude Code's own commands.

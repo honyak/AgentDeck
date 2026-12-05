@@ -1,5 +1,7 @@
 # AgentDeck
 
+[![CI](https://github.com/honyak/AgentDeck/actions/workflows/ci.yml/badge.svg)](https://github.com/honyak/AgentDeck/actions/workflows/ci.yml)
+
 A native macOS app for people who run several coding-agent terminals at once. With Claude Code, Codex and LM Studio (through opencode) sessions open in different tabs, it is easy to lose track of which one is working, which is waiting on you, and what each is costing. AgentDeck shows every live session in one window and lets you answer or steer them, while the terminal stays in charge. It reads files those tools already write; it does not talk to a model or use any of your plan allowance.
 
 ![Overview: totals, output per minute, and a card per live session with state, model and context used](docs/overview.png)

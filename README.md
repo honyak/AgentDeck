@@ -27,6 +27,7 @@ A native macOS monitor for live Claude Code and Codex terminal sessions, with se
 Send input and attachments to live terminal sessions for either provider, or use **Show Terminal**. Both providers support rename/icons, compact, new/clear conversation, interrupt and stop. Codex model/effort changes open its native terminal picker; Claude model aliases and Remote Control stay under Claude actions. Saved chats resume in a new terminal tab; AgentDeck does not run a separate conversation engine.
 
 - Send a message, or drag files and images onto an agent to attach them.
+- Dictate any prompt (a new session's tasks, a message, the Deck's All Hands order): hold Space in the field, or click the microphone at its end. Return ends voice mode. Speech is recognised on the Mac only: on macOS 26 with Apple's `SpeechTranscriber` (its language model is fetched from Apple once, by macOS), before that with Dictation's on-device recogniser. Voice is never sent anywhere.
 - A Subagents tab per agent: how many helpers are running or finished, and each one's runtime, output tokens, tool calls, context and model. Workflow-launched agents are included.
 - Answer an agent's multiple-choice question by clicking an option.
 - Turn Remote Control on for a chat by clicking its "RC off" badge.
@@ -124,6 +125,8 @@ AgentDeck --write-usage-script        # write the status line script without tou
 - Codex data formats are internal and can change. Missing model, context, usage or rate-limit data is left unavailable instead of inferred from Claude values.
 - LM Studio is shown through opencode terminal sessions only: chats in LM Studio's own window, and opencode sessions on other providers, are not shown. opencode's permission prompts cannot be answered from AgentDeck, and are detected on a best-effort basis.
 - Controls need iTerm2.
+- Holding Space to talk needs key repeat on (System Settings › Keyboard); clicking the microphone works either way. Holding Space while text is selected replaces the selection, as a typed space would; the text comes back, the selection does not.
+- Dictation works only in the built app, and only in languages this Mac can recognise offline. `build.sh` signs with your Apple Development certificate when there is one (or `AGENTDECK_SIGN_IDENTITY`), so macOS keeps its permissions across rebuilds; signed ad hoc, it asks again after each rebuild.
 - Slash commands (`/compact`, `/clear`, `/model`, `/effort`, `/remote-control`) are typed into the session like any other text. This is confirmed to work on an idle agent; whether a slash command takes effect while the agent is mid-turn is not confirmed.
 - Questions with several parts, multi-select, or a typed answer are shown but must be answered in the terminal.
 - Launching a session opens a new iTerm tab and takes keyboard focus for a moment.
@@ -151,5 +154,6 @@ Sources/AgentDeck/
   PlanLimits.swift        Anthropic usage endpoint
   UsageHook.swift         status line script installer
   DropSupport.swift       drag-and-drop attachments, retention cleanup
+  VoiceInput.swift        on-device dictation into prompt fields
   *View.swift, Components.swift, LaunchSheet.swift   UI
 ```

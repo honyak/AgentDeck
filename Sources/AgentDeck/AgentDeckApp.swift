@@ -187,6 +187,33 @@ enum Main {
                         VStack(alignment: .leading, spacing: 10) { ActivityTranscript(session: session) }
                             .padding(16).frame(maxHeight: .infinity, alignment: .top)
                             .background(Color(nsColor: .windowBackgroundColor))
+                    } else if args.contains("--composer") {
+                        // The Deck's chat panel with its message box, or with `--activity [--dark]`
+                        // the Activity tab's. `--voice` shows it listening, with the sound bar at a set height.
+                        let store = SessionStore()
+                        let s = DeckDemo.sessions[1]
+                        // A pretend terminal, so the message box is drawn; nothing is sent from a render.
+                        let live = AgentSession(pid: s.pid, sessionId: s.sessionId, cwd: s.cwd, name: s.name, status: s.status,
+                                                kind: s.kind, version: s.version, startedAt: s.startedAt,
+                                                statusUpdatedAt: s.statusUpdatedAt, tty: "/dev/ttys999", transcriptPath: nil,
+                                                info: s.info, subagents: s.subagents, usage: s.usage, provider: s.provider)
+                        let _ = {
+                            store.sessions = DeckDemo.sessions
+                            store.drafts[live.id] = "Run the tests and fix whatever fails"
+                            if args.contains("--voice") {
+                                VoiceInput.shared.showForRender(key: (args.contains("--activity") ? "activity-" : "deck-") + live.id, level: 0.7)
+                            }
+                        }()
+                        if args.contains("--activity") {
+                            // The Activity tab's message box, on the window's own background.
+                            AgentDetailView(session: live).environment(store)
+                                .background(Color(nsColor: .windowBackgroundColor))
+                                .environment(\.colorScheme, args.contains("--dark") ? .dark : .light)
+                        } else {
+                            DeckChat(session: live, pal: pal.ui, close: {}, cycle: { _ in })
+                                .modifier(DeckFrame(pal: pal.ui))
+                                .environment(store)
+                        }
                     } else if args.contains("--bridge") {
                         // The bridge panel, with the demo crew. The store is made but never started.
                         let store = SessionStore()

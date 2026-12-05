@@ -158,26 +158,35 @@ struct ContentView: View {
             }
             Divider()
             VStack(spacing: 4) {
-                HStack {
+                // One quiet line: counts (the build is in its tooltip), notifications, Privacy Mode.
+                HStack(spacing: 10) {
                     Text("\(store.workingCount) working · \(store.sessions.count) terminals")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Spacer()
-                    Toggle("Notify when done", isOn: $store.notifyWhenDone)
-                        .toggleStyle(.checkbox)
-                        .font(.caption)
-                        .fixedSize()
-                }
-                // The quiet line: which build is running, and the rarely used Privacy Mode.
-                HStack {
-                    // Anything but a clean build of main is called out.
-                    Text("v\(BuildInfo.short)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(BuildInfo.isUnreleased ? AnyShapeStyle(Palette.orange) : AnyShapeStyle(.tertiary))
-                        .lineLimit(1)
                         .help(BuildInfo.full + (BuildInfo.isUnreleased ? "\nNot a clean build of main." : ""))
+                    // Anything but a clean build of main is still called out, as a dot.
+                    if BuildInfo.isUnreleased {
+                        Circle().fill(Palette.orange).frame(width: 5, height: 5)
+                            .help(BuildInfo.full + "\nNot a clean build of main.")
+                            .accessibilityLabel("Not a clean build of main")
+                    }
                     Spacer()
+                    Button {
+                        store.notifyWhenDone.toggle()
+                    } label: {
+                        Image(systemName: store.notifyWhenDone ? "bell" : "bell.slash")
+                            .foregroundStyle(.tertiary)
+                            .frame(minWidth: 22, minHeight: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .help(store.notifyWhenDone ? "Notifying when an agent finishes. Click to stop."
+                                               : "Not notifying when an agent finishes. Click to notify.")
+                    .accessibilityLabel("Notify when done")
+                    .accessibilityValue(store.notifyWhenDone ? "On" : "Off")
+                    .accessibilityAddTraits(.isToggle)
                     // While it is on it says so, since every title and message on screen is hidden.
                     Button {
                         store.privacyMode.toggle()

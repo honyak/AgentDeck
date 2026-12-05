@@ -321,13 +321,19 @@ struct AgentDetailView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // One box: attach, the message, the microphone and send, centred on the line.
+        return HStack(alignment: .center, spacing: 10) {
             Button(action: chooseFiles) {
                 Image(systemName: "paperclip")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 8)
             .help("Attach files or images. You can also drag them anywhere onto this agent.")
+            .accessibilityLabel("Attach files")
             Group {
                 // Privacy Mode hides what is being typed, and any file paths dropped in.
                 if store.privacyMode {
@@ -338,19 +344,28 @@ struct AgentDetailView: View {
                 }
             }
                 .textFieldStyle(.plain)
-                .padding(8)
-                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                 .onSubmit(submit)
-            Button("Send", action: submit)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .dictation(key: "activity-\(session.id)", text: draftBinding)
+            Button(action: submit) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!canSend)
+            .help("Send (Return, or Command-Return)")
+            .accessibilityLabel("Send")
         }
+        .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 6)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
         .padding(12)
     }
 
     private func submit() {
         let text = draft
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        VoiceInput.shared.stop("activity-\(session.id)")
         store.send(text, to: session)
         if store.errorMessage == nil { store.drafts[session.id] = "" }
     }

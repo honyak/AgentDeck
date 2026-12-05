@@ -2,6 +2,12 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.16.0
+
+- Voice input in every prompt field: hold Space or click the microphone. Speech is recognised on the Mac.
+- On macOS 26, uses Apple's newer on-device transcriber; Dictation's recogniser remains the fallback.
+- `build.sh` signs with an Apple Development certificate when there is one, so permissions survive rebuilds.
+
 ## 0.15.2
 
 - Relative times tick together, and minor updates wait while no window is visible.

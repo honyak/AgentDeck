@@ -99,6 +99,9 @@ struct LaunchSheet: View {
                                 TextField("What should this agent do? Drop files or images here.", text: $tasks[i], axis: .vertical)
                                     .textFieldStyle(.plain)
                                     .lineLimit(1...5)
+                                    .dictation(key: "launch-\(i)", text: Binding(
+                                        get: { i < tasks.count ? tasks[i] : "" },
+                                        set: { if i < tasks.count { tasks[i] = $0 } }))
                                     .padding(8)
                                     .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                                     .onDrop(of: DropSupport.types, isTargeted: nil) { providers in
@@ -110,6 +113,7 @@ struct LaunchSheet: View {
                                         return true
                                     }
                                 Button {
+                                    VoiceInput.shared.stop()
                                     tasks.remove(at: i)
                                 } label: {
                                     Image(systemName: "minus.circle")
@@ -263,6 +267,7 @@ struct LaunchSheet: View {
     }
 
     private func launch() {
+        VoiceInput.shared.stop()
         UserDefaults.standard.set(directory, forKey: "lastLaunchDirectory")
         let list = filledTasks.isEmpty ? [""] : filledTasks
         switch target {

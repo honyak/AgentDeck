@@ -52,11 +52,22 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSAppleEventsUsageDescription</key><string>AgentDeck talks to iTerm to send prompts and model changes to your agent sessions, and to open new ones.</string>
+  <key>NSMicrophoneUsageDescription</key><string>AgentDeck listens only while you have switched on a prompt field's microphone, to type what you say.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>AgentDeck turns what you say into prompt text on this Mac. Your voice is not sent anywhere.</string>
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP" >/dev/null 2>&1
-echo "Built $PWD/$APP  ($VERSION, $COMMIT)"
+# Sign with a stable identity when there is one, so macOS keeps Microphone, Speech Recognition
+# and iTerm automation permissions across rebuilds; an ad-hoc signature is a new app to it every
+# time. AGENTDECK_SIGN_IDENTITY picks one; otherwise the first Apple Development certificate.
+IDENTITY=${AGENTDECK_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $2; exit}')}
+if [[ -n "$IDENTITY" ]] && codesign --force --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
+  SIGNED="signed: $IDENTITY"
+else
+  codesign --force --sign - "$APP" >/dev/null 2>&1
+  SIGNED="signed ad hoc"
+fi
+echo "Built $PWD/$APP  ($VERSION, $COMMIT, $SIGNED)"
 case "$BUILD_ACTION" in
   open) open "$APP" "${OPEN_ARGS[@]}" ;;
   install)

@@ -512,7 +512,8 @@ struct DeckChat: View {
                             cycle(press.modifiers.contains(.shift) ? -1 : 1)
                             return .handled
                         }
-                        .help("Return sends. Option-Return starts a new line. Tab moves to the next crew member. Esc closes.")
+                        .help("Return sends. Option-Return starts a new line. Hold Space to talk. Tab moves to the next crew member. Esc closes.")
+                        .dictation(key: "deck-\(session.id)", text: draft, tint: pal[1])
                     DeckCommand("SEND", pal: pal, action: send)
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6)
@@ -696,6 +697,7 @@ struct DeckChat: View {
     private func send() {
         let text = store.drafts[session.id] ?? ""
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        VoiceInput.shared.stop("deck-\(session.id)")
         store.send(text, to: session)
         if store.errorMessage == nil { store.drafts[session.id] = "" }
     }
@@ -819,6 +821,7 @@ struct DeckBridge: View {
                 .focused($typing)
                 .onSubmit(send)
                 .onKeyPress(.escape) { close(); return .handled }
+                .dictation(key: "all-hands", text: $order, tint: pal[1])
                 DeckCommand("SEND TO \(idle.count)", pal: pal, action: send)
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6)
@@ -966,6 +969,7 @@ struct DeckBridge: View {
     private func send() {
         let text = order.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        VoiceInput.shared.stop("all-hands")
         // Keep the text unless it actually went out to every idle agent.
         let result = store.sendToIdle(text)
         if result.sent > 0, result.failed == 0 { order = "" }

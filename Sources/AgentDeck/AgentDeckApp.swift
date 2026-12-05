@@ -171,6 +171,44 @@ enum Main {
             }
             return
         }
+        // `AgentDeck --render-usage-strip out.png [--dark] [--style lines|ticks]` draws the plan usage
+        // strip from made-up limits, in a mock title bar, both quiet and hovered.
+        if let i = CommandLine.arguments.firstIndex(of: "--render-usage-strip"), CommandLine.arguments.count > i + 1 {
+            let args = CommandLine.arguments
+            let dark = args.contains("--dark")
+            let style = args.firstIndex(of: "--style").flatMap { $0 + 1 < args.count ? UsageStrip.Style(rawValue: args[$0 + 1]) : nil } ?? .lines
+            MainActor.assumeIsolated {
+                let bar = HStack(spacing: 8) {
+                    ForEach([Color(red: 1, green: 0.37, blue: 0.34), Color(red: 1, green: 0.74, blue: 0.18), Color(red: 0.16, green: 0.79, blue: 0.25)], id: \.self) {
+                        Circle().fill($0).frame(width: 12, height: 12)
+                    }
+                    Spacer()
+                    UsageStrip(meters: UsageStrip.demo, style: style)
+                    Spacer()
+                    Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
+                    Image(systemName: "plus").foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .frame(width: 980, height: 52)
+                .background(Color(nsColor: .windowBackgroundColor))
+                let view = VStack(spacing: 0) {
+                    bar
+                    Divider()
+                    Color(nsColor: .controlBackgroundColor).frame(height: 40)
+                }
+                .environment(\.colorScheme, dark ? .dark : .light)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: args[i + 1]))
+                    print("wrote \(args[i + 1])")
+                } else {
+                    print("failed to render")
+                }
+            }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--render-chat"), CommandLine.arguments.count > i + 1 {
             let args = CommandLine.arguments
             func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }

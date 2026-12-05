@@ -80,7 +80,15 @@ struct ContentView: View {
                 Text("Ends this \(request.session.provider.title) process (pid \(String(request.session.pid))). The conversation is kept in Chat History and can be resumed later.")
             }
         }
+        // The chat's title is the detail's own heading; the title bar shows plan usage instead.
+        .modifier(HideToolbarTitle())
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                let meters = UsageStrip.meters(from: store)
+                if !meters.isEmpty {
+                    UsageStrip(meters: meters)
+                }
+            }
             ToolbarItem {
                 Menu {
                     Button("Compact Idle Claude Agents") { store.compactIdle() }
@@ -301,5 +309,17 @@ struct AgentRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Leaves the window's title (Window menu, Mission Control) but not drawn in the title bar,
+/// where the usage strip goes. macOS 14 keeps drawing it.
+private struct HideToolbarTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.toolbar(removing: .title)
+        } else {
+            content
+        }
     }
 }

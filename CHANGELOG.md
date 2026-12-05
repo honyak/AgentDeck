@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.17.0
+
+- Plan limits move into the title bar as one slim bar per limit, with numbers shown past 75% or on hover.
+- `--render-usage-strip` draws the strip from demo limits.
+
 ## 0.16.0
 
 - Voice input in every prompt field: hold Space or click the microphone. Speech is recognised on the Mac.

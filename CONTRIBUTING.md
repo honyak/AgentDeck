@@ -4,7 +4,7 @@ AgentDeck is a Swift package with no Xcode project. Build and test with `swift b
 
 ## Before you push
 
-Run `scripts/setup.sh` once per clone to turn on the pre-push hook. The hook runs `scripts/check.sh`, the one gate a change must pass: a clean whitespace diff, a build, a from-scratch build with no warnings, the tests, a render smoke test, and a `CHANGELOG.md` entry for the version in `VERSION`. `scripts/status.sh` shows the branch against main, the last check result and open pull requests.
+Run `scripts/setup.sh` once per clone to turn on the pre-push hook. The hook runs `scripts/check.sh`, the one gate a change must pass: a clean whitespace diff, a build, a from-scratch build with no warnings, the tests, a render smoke test, and a `CHANGELOG.md` entry for the version in `VERSION`. `scripts/status.sh` shows the branch against main, the last check result and open pull requests. CI runs the build and tests on every pull request.
 
 ## Checking a drawing change
 

@@ -199,7 +199,7 @@ struct LaunchSheet: View {
             GridRow {
                 Text("")
                 Toggle("Answer Claude's \"trust this folder\" prompt with Yes", isOn: $trustFolder)
-                    .help("Claude Code asks this for new folders, and every time for your home folder. With this on, AgentDeck picks Yes so the session starts without waiting for you.")
+                    .help("Claude Code asks this for new folders, and every time for your home folder. With this on, AgentDeck picks Yes so the session starts without waiting for you, here and when you resume a chat from history.")
             }
         }
     }

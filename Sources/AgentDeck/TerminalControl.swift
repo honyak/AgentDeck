@@ -290,7 +290,20 @@ enum TerminalControl {
                     repeat with t in tabs of w
                         repeat with s in sessions of t
                             if (tty of s) is \(quote(tty)) then
-                                if (contents of s) contains "Yes, I trust this folder" then
+                                -- Only the foot of the screen, and only with the prompt's
+                                -- "No, ..." choice there too: a resumed chat that merely
+                                -- mentions the phrase must not be answered.
+                                set ps to paragraphs of (contents of s)
+                                set n to count of ps
+                                set foot to ""
+                                if n > 0 then
+                                    set startAt to n - 24
+                                    if startAt < 1 then set startAt to 1
+                                    set AppleScript's text item delimiters to linefeed
+                                    set foot to (items startAt thru n of ps) as text
+                                    set AppleScript's text item delimiters to ""
+                                end if
+                                if foot contains "Yes, I trust this folder" and foot contains "No, " then
                                     tell s to write text ((character id 27) & "[B") newline NO
                                     delay 0.3
                                     tell s to write text (character id 13) newline NO

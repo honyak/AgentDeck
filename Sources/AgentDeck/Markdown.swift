@@ -366,13 +366,18 @@ struct MarkdownText: View {
                 .padding(.top, level <= 2 ? 3 : 0)
         case .paragraph(let text):
             Text(rich(text)).font(style.body).lineSpacing(2.5)
+                .fixedSize(horizontal: false, vertical: true)
         case .list(let items):
             VStack(alignment: .leading, spacing: style.size * 0.3) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(item.marker).font(style.body.monospacedDigit()).foregroundStyle(style.dim)
                             .frame(minWidth: 12, alignment: .trailing)
+                        // A wrapped item beside its marker can be measured a line short in
+                        // a lazy stack, which cut it off with "…" and drew the next item over it.
                         Text(rich(item.text)).font(style.body).lineSpacing(2.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.leading, CGFloat(item.depth) * 14)
                 }

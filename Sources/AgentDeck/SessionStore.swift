@@ -704,6 +704,11 @@ final class SessionStore {
         }
         guard let openedTTY else { resumingSessions.remove(s.id); return }
         pendingResumeTerminals[s.id] = openedTTY
+        // Claude Code asks "do you trust this folder" on a resume too (every time in the home
+        // folder). Answer it as a new launch does, under the same New Session setting.
+        if s.provider == .claude, UserDefaults.standard.object(forKey: "launchTrustFolder") as? Bool ?? true {
+            answerTrust(tty: openedTTY, attemptsLeft: 15)
+        }
         // A trust prompt may delay startup. Later clicks focus the tab already
         // opened instead of spawning a second process for the same conversation.
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) {

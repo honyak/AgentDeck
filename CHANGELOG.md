@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.17.2
+
+- Resuming a Claude chat answers the "trust this folder" prompt, as starting one already did. The same New Session setting turns it off.
+- Wrapped list items in replies are no longer cut off.
+
 ## 0.17.1
 
 - Starting an agent while iTerm is launching uses iTerm's startup window instead of opening a second one.

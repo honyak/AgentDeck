@@ -1,5 +1,5 @@
 #!/bin/zsh
-# The one gate. Run before every push; the pre-push hook and CI run exactly this.
+# The one gate. Run before every push; the pre-push hook runs exactly this.
 #   scripts/check.sh          build, test, render smoke test
 # Records the result in .build/last-check so scripts/status.sh can report it.
 set -uo pipefail

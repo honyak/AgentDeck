@@ -60,11 +60,14 @@ PLIST
 # Sign with a stable identity when there is one, so macOS keeps Microphone, Speech Recognition
 # and iTerm automation permissions across rebuilds; an ad-hoc signature is a new app to it every
 # time. AGENTDECK_SIGN_IDENTITY picks one; otherwise the first Apple Development certificate.
+# The hardened runtime stops code being injected through DYLD_* variables and inheriting those
+# permissions; the entitlements re-allow only Apple Events (iTerm) and the microphone (dictation).
 IDENTITY=${AGENTDECK_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ {print $2; exit}')}
-if [[ -n "$IDENTITY" ]] && codesign --force --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
+SIGN_ARGS=(--force --options runtime --entitlements Resources/AgentDeck.entitlements)
+if [[ -n "$IDENTITY" ]] && codesign "${SIGN_ARGS[@]}" --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
   SIGNED="signed: $IDENTITY"
 else
-  codesign --force --sign - "$APP" >/dev/null 2>&1
+  codesign "${SIGN_ARGS[@]}" --sign - "$APP" >/dev/null 2>&1
   SIGNED="signed ad hoc"
 fi
 echo "Built $PWD/$APP  ($VERSION, $COMMIT, $SIGNED)"

@@ -126,7 +126,7 @@ enum EnvironmentInspector {
     /// Where organisation policy lives on macOS.
     static let managedDirectory = "/Library/Application Support/ClaudeCode"
 
-    /// Folders Claude Code has been used in, most useful first. Skips worktrees and scratch folders.
+    /// Folders Claude Code has been used in, alphabetically. Skips worktrees and scratch folders.
     static func knownProjects(home: String = NSHomeDirectory()) -> [String] {
         guard let root = json(home + "/.claude.json"), let projects = root["projects"] as? [String: Any] else { return [home] }
         let paths = projects.keys.filter {

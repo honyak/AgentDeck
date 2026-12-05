@@ -75,8 +75,8 @@ enum EnvironmentDemo {
         e.contextEdits = ["clear_thinking_20251015"]
         e.betas = (1...18).map { "feature-\($0)" }
         e.systemPrompt = ["You are Claude Code, Anthropic's official CLI for Claude.",
-                          String(repeating: "Rules for using tools, writing code and talking to you. ", count: 180),
-                          String(repeating: "Facts about this Mac and this folder. ", count: 30)]
+                          "Rules for using tools, writing code and talking to you. " + String(repeating: "Prefer the dedicated tool over a shell command. Keep changes small. ", count: 150),
+                          "Facts about this Mac and this folder. " + String(repeating: "Platform: macOS. The folder is a git repository. ", count: 22)]
         e.tools = ["Agent", "AskUserQuestion", "Bash", "Edit", "Read", "Skill", "ToolSearch", "Write"].map {
             RecordedEnvironment.Tool(name: $0, description: String(repeating: "How to use \($0). ", count: 40))
         } + [RecordedEnvironment.Tool(name: "mcp__notes__search", description: "Search saved notes.")]

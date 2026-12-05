@@ -638,7 +638,7 @@ enum ClaudeStack {
         }
         let blocks = rec?.hookBlocks.count ?? 0
         return StackSection(layer: .hooks, guide: StackLayer.hooks.guide,
-                            summary: "\(report.hooks.count) configured" + (blocks > 0 ? " · \(blocks) blocks" : ""), groups: groups)
+                            summary: "\(report.hooks.count) configured" + (blocks > 0 ? " · " + plural(blocks, "block") : ""), groups: groups)
     }
 
     private static func permissions(_ report: EnvironmentReport, _ rec: RecordedEnvironment?, _ facts: SessionFacts) -> StackSection {
@@ -747,7 +747,11 @@ enum ClaudeStack {
         // names a person chose (notes, skills, agents) are numbered.
         // Two agents' MEMORY.md share a name, so standard names are told apart by path.
         let key = Redactor.standardFileNames.contains(file.displayName) ? file.path : file.displayName
-        let name = kind.map { r.name(key, $0) } ?? r.file(file.displayName)
+        // Shown as "reviewer/MEMORY.md": the folder says whose it is.
+        let shown = key == file.path
+            ? URL(fileURLWithPath: file.path).deletingLastPathComponent().lastPathComponent + "/" + file.displayName
+            : file.displayName
+        let name = kind.map { r.on ? r.name(key, $0) : shown } ?? r.file(file.displayName)
         var scope = file.scope
         if r.on {
             if scope.hasPrefix("Parent") { scope = "Parent folder" }

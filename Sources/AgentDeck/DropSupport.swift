@@ -52,11 +52,13 @@ enum DropSupport {
     }
 
     private static func save(_ data: Data, ext: String) -> String? {
+        let fm = FileManager.default
         let dir = UsageHook.directory + "/drops"
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
         let stamp = Int(Date().timeIntervalSince1970)
         let path = "\(dir)/dropped-\(stamp)-\(UUID().uuidString.prefix(6)).\(ext)"
-        return FileManager.default.createFile(atPath: path, contents: data) ? path : nil
+        return fm.createFile(atPath: path, contents: data, attributes: [.posixPermissions: 0o600]) ? path : nil
     }
 
     /// Deletes AgentDeck's own leftovers once they are older than Claude Code's retention
@@ -90,6 +92,18 @@ enum DropSupport {
             }
         }
         return removed
+    }
+
+    /// Paths that can be typed, and how many were refused. A control character in a file
+    /// name (ESC, a newline) would act as a key press, and could end a bracketed paste early.
+    static func typable(_ paths: [String]) -> (safe: [String], refused: Int) {
+        let safe = paths.filter { !TerminalControl.hasControlCharacters($0) }
+        return (safe, paths.count - safe.count)
+    }
+
+    static func refusedMessage(_ count: Int) -> String {
+        (count == 1 ? "A dropped file was" : "\(count) dropped files were")
+            + " skipped: the name contains control characters, which would act as key presses in the terminal."
     }
 
     /// Escapes a path the way a terminal does on drop, so spaces survive.

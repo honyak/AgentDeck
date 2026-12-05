@@ -58,7 +58,8 @@ final class SessionStore {
     /// Limits from Anthropic's usage endpoint, including model caps such as Fable's.
     var planLimits: PlanLimitsReport?
     var planLimitsError: String?
-    var fetchPlanLimits: Bool = UserDefaults.standard.object(forKey: "fetchPlanLimits") as? Bool ?? true {
+    /// Off until the user turns it on: the fetch reads Claude Code's login token from the keychain.
+    var fetchPlanLimits: Bool = UserDefaults.standard.object(forKey: "fetchPlanLimits") as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(fetchPlanLimits, forKey: "fetchPlanLimits")
             if fetchPlanLimits { refreshPlanLimits(force: true) } else { planLimits = nil; planLimitsError = nil }
@@ -382,14 +383,23 @@ final class SessionStore {
         return tty
     }
 
-    /// Watches a freshly opened tab for Claude's trust prompt and says yes for the user,
-    /// who chose that folder in the launcher. Gives up after about fifteen seconds.
-    private func answerTrust(tty: String, attemptsLeft: Int) {
+    /// Watches a freshly opened tab for Claude's trust prompt for `folder` and says yes for
+    /// the user, who chose that folder. Stops once answered, once the session's own prompt is
+    /// up, or after about fifteen seconds.
+    private func answerTrust(tty: String, folder: String, attemptsLeft: Int) {
         guard attemptsLeft > 0, tty.hasPrefix("/dev/") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            if (try? TerminalControl.answerTrustPrompt(tty: tty)) == true { return }
-            self.answerTrust(tty: tty, attemptsLeft: attemptsLeft - 1)
+            guard let check = try? TerminalControl.checkTrustPrompt(tty: tty, folder: folder), check == .wait else { return }
+            self.answerTrust(tty: tty, folder: folder, attemptsLeft: attemptsLeft - 1)
         }
+    }
+
+    /// The trust prompt is answered on resume only in the home folder, which Claude Code
+    /// asks about every time. Any other folder was either trusted already or never was.
+    static func answersTrustOnResume(cwd: String, enabled: Bool, home: String = NSHomeDirectory()) -> Bool {
+        guard enabled else { return false }
+        let folder = cwd.isEmpty ? home : cwd
+        return URL(fileURLWithPath: folder).standardizedFileURL.path == URL(fileURLWithPath: home).standardizedFileURL.path
     }
 
     // MARK: names, icons and order
@@ -435,6 +445,12 @@ final class SessionStore {
         guard s.supportsTerminalControl else { return }
         let name = raw.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, let live = rawSessions.first(where: { $0.id == s.id }) else { return }
+        do {
+            try TerminalControl.checkTypable(name, "The name")
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
         switch s.provider {
         case .claude, .codex: break
         case .lmStudio:
@@ -541,7 +557,10 @@ final class SessionStore {
 
     func attach(_ paths: [String], to sessionId: String) {
         guard !paths.isEmpty, sessions.first(where: { $0.id == sessionId })?.supportsTerminalInput == true else { return }
-        let addition = paths.map(DropSupport.escaped).joined(separator: " ")
+        let (safe, refused) = DropSupport.typable(paths)
+        if refused > 0 { errorMessage = DropSupport.refusedMessage(refused) }
+        guard !safe.isEmpty else { return }
+        let addition = safe.map(DropSupport.escaped).joined(separator: " ")
         let current = drafts[sessionId] ?? ""
         drafts[sessionId] = current.isEmpty ? addition + " " : current + (current.hasSuffix(" ") ? "" : " ") + addition + " "
     }
@@ -704,10 +723,11 @@ final class SessionStore {
         }
         guard let openedTTY else { resumingSessions.remove(s.id); return }
         pendingResumeTerminals[s.id] = openedTTY
-        // Claude Code asks "do you trust this folder" on a resume too (every time in the home
-        // folder). Answer it as a new launch does, under the same New Session setting.
-        if s.provider == .claude, UserDefaults.standard.object(forKey: "launchTrustFolder") as? Bool ?? true {
-            answerTrust(tty: openedTTY, attemptsLeft: 15)
+        // Claude Code asks "do you trust this folder" on every resume in the home folder.
+        // Answer it there, under the same New Session setting; never elsewhere.
+        if s.provider == .claude,
+           Self.answersTrustOnResume(cwd: s.cwd, enabled: UserDefaults.standard.object(forKey: "launchTrustFolder") as? Bool ?? false) {
+            answerTrust(tty: openedTTY, folder: s.cwd.isEmpty ? NSHomeDirectory() : s.cwd, attemptsLeft: 15)
         }
         // A trust prompt may delay startup. Later clicks focus the tab already
         // opened instead of spawning a second process for the same conversation.
@@ -731,7 +751,7 @@ final class SessionStore {
                 let name = namePrefix.isEmpty ? nil : (tasks.count > 1 ? "\(namePrefix)-\(i + 1)" : namePrefix)
                 let tty = try TerminalControl.launch(directory: directory, prompt: task, model: model, effort: effort,
                                                      permissionMode: permissionMode, name: name, continueLast: continueLast)
-                if trustFolder { answerTrust(tty: tty, attemptsLeft: 15) }
+                if trustFolder { answerTrust(tty: tty, folder: directory.isEmpty ? NSHomeDirectory() : directory, attemptsLeft: 15) }
             }
         }
     }

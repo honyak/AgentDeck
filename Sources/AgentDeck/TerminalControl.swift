@@ -7,7 +7,8 @@ struct ControlError: Error, LocalizedError {
 }
 
 /// Drives agent sessions through iTerm's AppleScript interface. A session is found by
-/// the tty of its `claude` process, so nothing here depends on window or tab order.
+/// the tty of its agent process (claude, codex or opencode), so nothing here depends on
+/// window or tab order.
 /// Call from the main thread.
 enum TerminalControl {
     private static let iterm = "application id \"com.googlecode.iterm2\""
@@ -124,16 +125,19 @@ enum TerminalControl {
                        permissionMode: String?, name: String?, continueLast: Bool = false) throws -> String {
         var args = ["claude"]
         if continueLast { args.append("--continue") }
-        if let model { args += ["--model", shellQuote(model)] }
-        if let effort { args += ["--effort", shellQuote(effort)] }
-        if let permissionMode { args += ["--permission-mode", shellQuote(permissionMode)] }
-        if let name, !name.isEmpty { args += ["--name", shellQuote(name)] }
+        if let model { args += ["--model", try shellQuote(model, "The model")] }
+        if let effort { args += ["--effort", try shellQuote(effort, "The effort level")] }
+        if let permissionMode { args += ["--permission-mode", try shellQuote(permissionMode, "The permission mode")] }
+        if let name, !name.isEmpty { args += ["--name", try shellQuote(name, "The session name")] }
+        let folder = try shellQuote(directory, "The folder path")
 
         if let file = try promptFile(prompt) {
-            args += ["--", "\"$(cat \(shellQuote(file)))\""]
+            args += ["--", "\"$(cat \(try shellQuote(file, "The prompt file path")))\""]
         }
-        let command = "cd \(shellQuote(directory)) && \(args.joined(separator: " "))"
-        return try openTab(command: command)
+        let command = "cd \(folder) && \(args.joined(separator: " "))"
+        let tty = try openTab(command: command)
+        rememberFolder(directory, for: tty)
+        return tty
     }
 
     static let promptDirectory = NSHomeDirectory() + "/Library/Application Support/AgentDeck/prompts"
@@ -142,9 +146,14 @@ enum TerminalControl {
     private static func promptFile(_ prompt: String, in dir: String = TerminalControl.promptDirectory) throws -> String? {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        // Prompts can hold anything the user typed, so only the user can read them.
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
         let file = "\(dir)/\(UUID().uuidString).txt"
-        try trimmed.write(toFile: file, atomically: true, encoding: .utf8)
+        guard fm.createFile(atPath: file, contents: Data(trimmed.utf8), attributes: [.posixPermissions: 0o600]) else {
+            throw ControlError(message: "Could not save the prompt for the new session.")
+        }
         return file
     }
 
@@ -162,20 +171,23 @@ enum TerminalControl {
         let folder = try existingFolder(directory, missing: "The chosen folder does not exist.")
         var args = ["opencode"]
         if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
-            args += ["--model", shellQuote(model.hasPrefix("lmstudio/") ? model : "lmstudio/" + model)]
+            args += ["--model", try shellQuote(model.hasPrefix("lmstudio/") ? model : "lmstudio/" + model, "The model")]
         }
+        let quotedFolder = try shellQuote(folder, "The folder path")
         if let file = try promptFile(prompt, in: promptDirectory) {
             // One word, so a prompt that begins with a dash is not read as an option.
-            args.append("--prompt=\"$(cat \(shellQuote(file)))\"")
+            args.append("--prompt=\"$(cat \(try shellQuote(file, "The prompt file path")))\"")
         }
-        return "cd \(shellQuote(folder)) && \(args.joined(separator: " "))"
+        return "cd \(quotedFolder) && \(args.joined(separator: " "))"
     }
 
     /// Resume uses the provider's own CLI and leaves the terminal in charge of the chat.
     @discardableResult
     static func resume(directory: String, provider: AgentProvider, sessionId: String) throws -> String {
         let command = try resumeCommand(directory: directory, provider: provider, sessionId: sessionId)
-        return try openTab(command: command)
+        let tty = try openTab(command: command)
+        rememberFolder(directory, for: tty)
+        return tty
     }
 
     static func resumeCommand(directory: String, provider: AgentProvider, sessionId: String) throws -> String {
@@ -188,7 +200,7 @@ enum TerminalControl {
         }
         guard valid else { throw ControlError(message: "This saved chat has an invalid session ID.") }
         let folder = try existingFolder(directory, missing: "The chat's original folder no longer exists, so it cannot be resumed there.")
-        return "cd \(shellQuote(folder)) && \(arguments) \(shellQuote(sessionId))"
+        return "cd \(try shellQuote(folder, "The chat's folder path")) && \(arguments) \(try shellQuote(sessionId, "The session ID"))"
     }
 
     /// opencode's ids: `ses_`, twelve hex digits, then fourteen base62 characters.
@@ -213,6 +225,7 @@ enum TerminalControl {
     /// to settle, then use the startup window if it is a lone, fresh shell; otherwise add a
     /// tab, so a restored window with a program or old output in it is never typed into.
     private static func openTab(command: String) throws -> String {
+        let line = try scriptLine(for: command)
         let starting = iTermStarting()
         defer {
             // The startup window is used once per iTerm launch: a second task launched a
@@ -255,10 +268,46 @@ enum TerminalControl {
                 if w is missing value then
                     set w to (create window with default profile)
                 end if
-                tell current session of current tab of w to write text \(quote(command))
+                tell current session of current tab of w to write text \(quote(line))
                 return tty of current session of current tab of w
             end tell
             """)
+    }
+
+    static let runDirectory = UsageHook.directory + "/run"
+
+    /// Only this fixed ASCII line is typed; the command itself goes in a script the shell
+    /// sources. Typed bytes are read as keys: bash with a non-UTF-8 locale turns every byte
+    /// from 0x80 up into ESC plus a key, so a folder name alone could edit the line.
+    /// `source` keeps `cd` and the agent in the tab's own shell (zsh, bash and fish all have it).
+    /// Scripts older than a day are swept as a new one is written; never sooner, since a
+    /// shell that is still starting reads the line late.
+    static func scriptLine(for command: String, in directory: String = TerminalControl.runDirectory,
+                           typedAs typedDirectory: String = "~/.agentdeck/run") throws -> String {
+        // Every argument is checked as it is quoted; this catches a builder that forgot to.
+        guard !hasControlCharacters(command) else {
+            throw ControlError(message: "The command contains control characters, so it was not typed.")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory)
+        let cutoff = Date().addingTimeInterval(-86_400)
+        for name in (try? fm.contentsOfDirectory(atPath: directory)) ?? [] where name.hasSuffix(".sh") {
+            let path = "\(directory)/\(name)"
+            if let modified = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date, modified < cutoff {
+                try? fm.removeItem(atPath: path)
+            }
+        }
+        let name = UUID().uuidString + ".sh"
+        guard fm.createFile(atPath: "\(directory)/\(name)", contents: Data((command + "\n").utf8),
+                            attributes: [.posixPermissions: 0o600]) else {
+            throw ControlError(message: "Could not save the command for the new tab.")
+        }
+        let line = "source \(typedDirectory)/\(name)"
+        guard line.unicodeScalars.allSatisfy(\.isASCII), !hasControlCharacters(line) else {
+            throw ControlError(message: "The command line to type is not plain ASCII, so it was not typed.")
+        }
+        return line
     }
 
     /// The iTerm process whose startup window a launch has already used.
@@ -280,44 +329,126 @@ enum TerminalControl {
         return Date().timeIntervalSince(launched) < 10
     }
 
+    /// The folder each tab was opened in by `launch` or `resume`, for the debug-only
+    /// `answerTrustPrompt(tty:)`. Release builds keep nothing.
+    private static func rememberFolder(_ directory: String, for tty: String) {
+        #if DEBUG
+        launchedFolders[tty] = directory.isEmpty ? NSHomeDirectory() : directory
+        #endif
+    }
+
+    #if DEBUG
+    private static var launchedFolders: [String: String] = [:]
+    #endif
+
+    enum TrustPromptCheck: Equatable {
+        case answer     // the trust dialog for this folder is on screen
+        case wait       // nothing yet; look again shortly
+        case stop       // the session's own prompt is up, or the tab is gone: never answer now
+    }
+
     /// Claude Code asks "do you trust this folder" before starting in a folder it has not
     /// been approved for (and every time in the home folder). If that prompt is on screen
-    /// in the given tab, choose "Yes, I trust this folder". Returns true once answered.
-    static func answerTrustPrompt(tty: String) throws -> Bool {
+    /// in the given tab, for `folder`, choose "Yes, I trust this folder".
+    static func checkTrustPrompt(tty: String, folder: String) throws -> TrustPromptCheck {
         let result = try run("""
             tell \(iterm)
                 repeat with w in windows
                     repeat with t in tabs of w
                         repeat with s in sessions of t
-                            if (tty of s) is \(quote(tty)) then
-                                -- Only the foot of the screen, and only with the prompt's
-                                -- "No, ..." choice there too: a resumed chat that merely
-                                -- mentions the phrase must not be answered.
-                                set ps to paragraphs of (contents of s)
-                                set n to count of ps
-                                set foot to ""
-                                if n > 0 then
-                                    set startAt to n - 24
-                                    if startAt < 1 then set startAt to 1
-                                    set AppleScript's text item delimiters to linefeed
-                                    set foot to (items startAt thru n of ps) as text
-                                    set AppleScript's text item delimiters to ""
-                                end if
-                                if foot contains "Yes, I trust this folder" and foot contains "No, " then
-                                    tell s to write text ((character id 27) & "[B") newline NO
-                                    delay 0.3
-                                    tell s to write text (character id 13) newline NO
-                                    return "answered"
-                                end if
-                                return "waiting"
-                            end if
+                            if (tty of s) is \(quote(tty)) then return "found" & linefeed & (contents of s)
                         end repeat
                     end repeat
                 end repeat
                 return "notfound"
             end tell
             """)
-        return result == "answered"
+        guard result.hasPrefix("found\n") else { return .stop }
+        let check = trustPromptCheck(screen: String(result.dropFirst(6)), folder: folder)
+        if check == .answer {
+            try withSession(tty: tty, body: """
+                tell s to write text ((character id 27) & "[B") newline NO
+                delay 0.3
+                tell s to write text (character id 13) newline NO
+                """)
+        }
+        return check
+    }
+
+    /// For a tab opened by `launch` or `resume`. True once answered or once there is no
+    /// longer anything to answer.
+    #if DEBUG
+    static func answerTrustPrompt(tty: String) throws -> Bool {
+        guard let folder = launchedFolders[tty] else { return true }
+        return try checkTrustPrompt(tty: tty, folder: folder) != .wait
+    }
+    #endif
+
+    /// Decides from the screen text alone. Only the foot of the screen counts, and only
+    /// with the dialog's own shape: a numbered "Yes, I trust this folder" option followed by
+    /// a "No, ..." option within the last few lines, and the launched folder alone on a line
+    /// above them. Once anything of Claude Code's own input box or footer shows, the dialog
+    /// is over and nothing printed later can count. When unsure, it does not answer.
+    static func trustPromptCheck(screen: String, folder: String) -> TrustPromptCheck {
+        let foot = Array(screen.components(separatedBy: .newlines).suffix(25)).map(stripFrame)
+        if foot.contains(where: isSessionChrome) { return .stop }
+        // The real dialog sits at the foot: after "No" come at most a hint line and a border.
+        let lastLines = foot.filter { !$0.isEmpty }.suffix(4)
+        guard lastLines.contains(where: { optionText($0)?.hasPrefix("No, ") == true }),
+              let yes = foot.lastIndex(where: { optionText($0)?.hasPrefix("Yes, I trust this folder") == true }),
+              foot[yes...].contains(where: { optionText($0)?.hasPrefix("No, ") == true }) else { return .wait }
+        // A long path wraps onto several lines; a blank line ends it.
+        var paragraphs: [String] = []
+        var current = ""
+        for line in foot[..<yes] {
+            if line.isEmpty {
+                if !current.isEmpty { paragraphs.append(current) }
+                current = ""
+            } else {
+                current += line
+            }
+        }
+        if !current.isEmpty { paragraphs.append(current) }
+        let names = folderNames(folder)
+        return paragraphs.contains(where: names.contains) ? .answer : .wait
+    }
+
+    /// The ways Claude Code may print a folder: as given, resolved, or under `~`.
+    private static func folderNames(_ folder: String) -> Set<String> {
+        let home = NSHomeDirectory()
+        var paths = [folder.isEmpty ? home : folder]
+        if let resolved = realpath(paths[0], nil) {
+            paths.append(String(cString: resolved))
+            free(resolved)
+        }
+        var names = Set<String>()
+        for path in paths {
+            let trimmed = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+            names.insert(trimmed)
+            if trimmed == home { names.insert("~") }
+            if trimmed.hasPrefix(home + "/") { names.insert("~" + trimmed.dropFirst(home.count)) }
+        }
+        return names
+    }
+
+    /// Claude Code's input box and footers, which only show once the session itself is up.
+    private static func isSessionChrome(_ line: String) -> Bool {
+        let lower = line.lowercased()
+        if ["for shortcuts", "esc to interrupt", "accept edits", "plan mode", "bypass permissions", "auto mode"]
+            .contains(where: lower.contains) { return true }
+        // An empty input box, or one showing its "Try ..." placeholder.
+        return ["❯", ">", "›"].contains(line) || line.hasPrefix("> Try \"") || line.hasPrefix("❯ Try \"")
+    }
+
+    /// A screen line without the dialog's border and surrounding spaces.
+    private static func stripFrame(_ line: String) -> String {
+        line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "│┃|")))
+    }
+
+    /// "Yes, ..." from a menu line such as "❯ 1. Yes, ..."; nil when the line is not a numbered option.
+    private static func optionText(_ line: String) -> String? {
+        guard let match = line.range(of: "^[❯›>]?\\s*[0-9]\\.\\s+", options: .regularExpression) else { return nil }
+        return String(line[match.upperBound...])
     }
 
     static func terminate(pid: Int32) {
@@ -369,7 +500,27 @@ enum TerminalControl {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
-    private static func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    /// Every value in a command that is typed into a terminal goes through here. Control
+    /// characters would act as key presses in the shell's line editor (Ctrl-U erases the
+    /// line, CR runs it), and fish reads a backslash inside single quotes as an escape.
+    static func checkTypable(_ value: String, _ what: String) throws {
+        guard !hasControlCharacters(value), !value.contains("\\") else {
+            throw ControlError(message: "\(what) contains a control character, line break or backslash, so it cannot be typed into the terminal safely.")
+        }
+    }
+
+    /// C0 and C1 controls (newline, ESC, DEL included) and Unicode line and paragraph separators.
+    static func hasControlCharacters(_ value: String) -> Bool {
+        value.unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: return true
+            default: return false
+            }
+        }
+    }
+
+    private static func shellQuote(_ s: String, _ what: String) throws -> String {
+        try checkTypable(s, what)
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

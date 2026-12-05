@@ -76,7 +76,10 @@ enum Main {
             print("Findings"); report.findings.forEach { print("  • \($0.title)\n      \($0.detail)\(hidden || $0.names.isEmpty ? "" : " " + $0.names)") }
             return
         }
+        #if DEBUG
         // `AgentDeck --send /dev/ttysNNN "text"` exercises the same iTerm path the buttons use.
+        // Debug builds only: in a release build any local process could type into a terminal with
+        // AgentDeck's iTerm permission.
         if let i = CommandLine.arguments.firstIndex(of: "--send"), CommandLine.arguments.count > i + 2 {
             do {
                 try TerminalControl.send(tty: CommandLine.arguments[i + 1], text: CommandLine.arguments[i + 2])
@@ -86,6 +89,7 @@ enum Main {
             }
             return
         }
+        #endif
         // `AgentDeck --write-usage-script` writes ~/.agentdeck/statusline.sh without touching
         // Claude's settings, so the script can be tested on its own.
         if CommandLine.arguments.contains("--write-usage-script") {
@@ -110,7 +114,9 @@ enum Main {
             }
             return
         }
+        #if DEBUG
         // `AgentDeck --launch-test <folder>` opens a blank session through the launcher's own path.
+        // Debug builds only, for the same reason as `--send`.
         if let i = CommandLine.arguments.firstIndex(of: "--launch-test"), CommandLine.arguments.count > i + 1 {
             do {
                 let tty = try TerminalControl.launch(directory: CommandLine.arguments[i + 1], prompt: "", model: nil, effort: nil,
@@ -128,6 +134,7 @@ enum Main {
             }
             return
         }
+        #endif
         // `AgentDeck --render-chat out.png [--palette harbor] [--size 440x900]` draws the Deck's conversation
         // for a made-up session, to check how replies are formatted.
         // `AgentDeck --render-environment out.png [--demo | --session <id prefix>] [--privacy] [--dark] [--size 1100x2400]`
@@ -354,6 +361,7 @@ struct AgentDeckApp: App {
         Window("AgentDeck", id: "main") {
             ContentView()
                 .environment(store)
+                .environment(\.openURL, Markdown.openLink)
                 .frame(minWidth: 900, minHeight: 560)
                 .onAppear { store.start() }
         }
@@ -369,6 +377,7 @@ struct AgentDeckApp: App {
         MenuBarExtra {
             MenuBarContent()
                 .environment(store)
+                .environment(\.openURL, Markdown.openLink)
         } label: {
             Label("\(store.workingCount)/\(store.sessions.count)" + (store.planLimits?.limits.first.map { " · Claude \(Int($0.percent))%" }
                     ?? store.planUsage?.fiveHour.map { " · Claude \(Int($0.usedPercent))%" } ?? ""),

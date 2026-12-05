@@ -1,3 +1,3 @@
 #!/bin/zsh
-# Nothing leaves this machine without passing the gate. Skip once with `git push --no-verify`.
+# Runs scripts/check.sh before every push. Skip once with `git push --no-verify`.
 exec "$(git rev-parse --show-toplevel)/scripts/check.sh"

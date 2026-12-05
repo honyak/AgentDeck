@@ -27,6 +27,8 @@ struct PlanLimitsReport: Equatable {
 /// Reading usage is free and does not count against the plan.
 enum PlanLimitsFetcher {
     static func fetch() async throws -> PlanLimitsReport {
+        // This endpoint is undocumented and may change or stop working at any time. The token
+        // is sent with this one request only and is not kept or logged.
         let token = try accessToken()
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.timeoutInterval = 15

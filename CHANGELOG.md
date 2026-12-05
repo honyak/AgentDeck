@@ -2,6 +2,16 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.18.0
+
+- Launch and resume commands are written to a private script file and run with one fixed typed line, so folder names never reach the shell as keystrokes.
+- Folders, session IDs, names and dropped files containing control characters or backslashes are refused.
+- Answering the "trust this folder" prompt is off by default, matches only Claude Code's own dialog for the folder being opened, and on resume applies only to the home folder.
+- Plan limits from Anthropic's usage endpoint are off by default.
+- Links in replies open only web and mail addresses.
+- `--send` and `--launch-test` exist only in debug builds. `build.sh` signs with the hardened runtime.
+- The status line installer keeps a symlinked `settings.json` and its permissions. Prompt and drop files are private to your user.
+
 ## 0.17.2
 
 - Resuming a Claude chat answers the "trust this folder" prompt, as starting one already did. The same New Session setting turns it off.

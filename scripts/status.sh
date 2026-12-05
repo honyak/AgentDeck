@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Where things stand: the working tree, the pull request, main, and what is installed.
 #   scripts/status.sh
+# A maintainer view: needs `gh` and an install in /Applications.
 cd "$(dirname "$0")/.."
 git fetch -q origin 2>/dev/null || echo "(offline: remote state may be stale)"
 BRANCH=$(git branch --show-current)

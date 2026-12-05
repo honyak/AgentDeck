@@ -76,7 +76,7 @@ struct DashboardView: View {
     }
 
     private var tiles: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12, alignment: .top)], spacing: 12) {
             StatTile(title: "Live terminals, all providers", value: "\(sessions.count)",
                      caption: store.providerCounts) {
                 StateStrip(sessions: sessions)

@@ -2,6 +2,19 @@ import XCTest
 @testable import AgentDeck
 
 final class MarkdownTests: XCTestCase {
+    func testOnlyWebAndMailLinksOpen() {
+        func opens(_ text: String) -> Bool { URL(string: text).map(Markdown.mayOpen) ?? false }
+        for allowed in ["https://example.com/a?b=c", "http://example.com", "HTTPS://Example.com/", "mailto:someone@example.com"] {
+            XCTAssertTrue(opens(allowed), allowed)
+        }
+        for refused in ["file:///tmp/run.command", "file:///Applications/Calculator.app", "javascript:alert(1)",
+                        "vscode://file/tmp/x", "ssh://host", "x-apple.systempreferences:com.apple.preference.security",
+                        "codex://threads/x", "myapp://open", "example.com/page", "/etc/passwd", "relative/path",
+                        "https://", "http:///path", "https:/path", ""] {
+            XCTAssertFalse(opens(refused), refused)
+        }
+    }
+
     func testBlocksAgentsWrite() {
         let blocks = Markdown.parse("""
         Intro line

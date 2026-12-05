@@ -19,6 +19,19 @@ enum MarkdownBlock: Equatable {
 }
 
 enum Markdown {
+    /// Replies are written by a model, so a link in one may point anywhere: a script on disk,
+    /// another app's URL scheme. Only web pages and mail open; anything else is ignored.
+    static func mayOpen(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "http", "https": return !(url.host ?? "").isEmpty
+        case "mailto": return true
+        default: return false
+        }
+    }
+
+    /// Installed at the root of every scene, so a click on any link in a reply goes through `mayOpen`.
+    static let openLink = OpenURLAction { url in mayOpen(url) ? .systemAction : .discarded }
+
     private final class Parsed {
         let blocks: [MarkdownBlock]
         init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }

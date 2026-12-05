@@ -1346,7 +1346,7 @@ enum DeckDemo {
 
     static var sessions: [AgentSession] {
         func make(_ i: Int, _ name: String, _ status: String, _ model: String, context: Int, subagents: Int, idleMinutes: Double,
-                  pace: Int = 0, writing: Bool = false, provider: AgentProvider = .claude) -> AgentSession {
+                  pace: Int = 0, writing: Bool = false, replies: Int = 0, provider: AgentProvider = .claude) -> AgentSession {
             var info = TranscriptInfo()
             info.title = name
             info.model = model
@@ -1366,9 +1366,20 @@ enum DeckDemo {
                 ]
             }
             let subs = (0..<subagents).map {
-                Subagent(id: "s\(i)-\($0)", description: "Helper \($0)", agentType: "Explore", model: model, finished: false, lastActivity: Date())
+                Subagent(id: "s\(i)-\($0)", description: "Helper \($0)", agentType: "Explore", model: model, finished: false, lastActivity: Date(),
+                         usage: TokenUsage(input: 300, output: 4_200 + $0 * 1_900, messages: 6 + $0 * 3))
             }
             var usage = UsageSnapshot()
+            usage.subagents = subs.reduce(TokenUsage()) { $0 + $1.usage }
+            usage.main = TokenUsage(input: replies * 45, output: replies * 620, cacheRead: context / 3 * replies,
+                                    cacheWrite: context / 2, messages: replies)
+            // Output spread over the minutes before the session last replied, so the charts have a shape.
+            let end = max(0, 59 - Int(idleMinutes))
+            if replies > 0 {
+                for m in max(0, end - replies / 2)...end {
+                    usage.perMinuteOutput[m] = max(pace, 300) * ((m * 37 + i * 11) % 7 + 2) / 8
+                }
+            }
             usage.perMinuteOutput[58] = pace
             return AgentSession(pid: Int32(1000 + i), sessionId: "demo-session-\(i * 7919)", cwd: "/tmp/demo", name: name, status: status,
                                 kind: "interactive", version: "0", startedAt: Date().addingTimeInterval(-3600),
@@ -1392,19 +1403,21 @@ enum DeckDemo {
             ]
             if !writing {
                 feed.append(FeedItem(id: "f\(i)", kind: .tool, title: "Bash", text: "swift build -c release", time: Date()))
-                feed.append(FeedItem(id: "g\(i)", kind: .tool, title: "Read", text: "AgentDeck/DeckScene.swift", time: Date()))
+                let files = ["Billing/InvoiceTotals.swift", "Scanner/TranscriptTail.swift", "Tests/RetryTests.swift",
+                             "docs/setup.md", "Migrations/0042_accounts.sql", "Parser/Tokens.swift"]
+                feed.append(FeedItem(id: "g\(i)", kind: .tool, title: "Read", text: files[(i - 1) % files.count], time: Date()))
             }
             return feed
         }
         return [
-            make(1, "🚀 Ship the billing fix", "busy", "claude-fable-5-2", context: 362_000, subagents: 3, idleMinutes: 3, pace: 2_400),
-            make(2, "Refactor the scanner", "idle", "claude-opus-5-5", context: 60_000, subagents: 0, idleMinutes: 0.1),
-            make(3, "🐛 Flaky test hunt", "waiting_for_input", "claude-sonnet-5-5", context: 170_000, subagents: 0, idleMinutes: 1),
-            make(4, "Docs pass", "idle", "claude-haiku-5-5", context: 230_000, subagents: 0, idleMinutes: 45),
-            make(5, "Migration dry run", "busy", "claude-fable-5-2", context: 900_000, subagents: 1, idleMinutes: 12, pace: 900, writing: true),
-            make(6, "Port the parser", "idle", "gpt-5.5-codex", context: 48_000, subagents: 0, idleMinutes: 4, provider: .codex),
+            make(1, "🚀 Ship the billing fix", "busy", "claude-fable-5-2", context: 362_000, subagents: 3, idleMinutes: 3, pace: 2_400, replies: 84),
+            make(2, "Refactor the scanner", "idle", "claude-opus-5-5", context: 60_000, subagents: 0, idleMinutes: 0.1, replies: 12),
+            make(3, "🐛 Flaky test hunt", "waiting_for_input", "claude-sonnet-5-5", context: 170_000, subagents: 0, idleMinutes: 1, replies: 41),
+            make(4, "Docs pass", "idle", "claude-haiku-5-5", context: 230_000, subagents: 0, idleMinutes: 45, replies: 27),
+            make(5, "Migration dry run", "busy", "claude-fable-5-2", context: 900_000, subagents: 1, idleMinutes: 12, pace: 900, writing: true, replies: 63),
+            make(6, "Port the parser", "idle", "gpt-5.5-codex", context: 48_000, subagents: 0, idleMinutes: 4, replies: 9, provider: .codex),
             make(7, "Date parser tests", "busy", "qwen/qwen3-coder-next", context: 41_000, subagents: 0, idleMinutes: 2, pace: 600,
-                 provider: .lmStudio),
+                 replies: 6, provider: .lmStudio),
         ]
     }
 }

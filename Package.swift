@@ -7,6 +7,6 @@ let package = Package(
     targets: [
         .systemLibrary(name: "CSQLite", path: "Sources/CSQLite"),
         .executableTarget(name: "AgentDeck", dependencies: ["CSQLite"], path: "Sources/AgentDeck"),
-        .testTarget(name: "CodexScannerTests", dependencies: ["AgentDeck", "CSQLite"], path: "Tests/CodexScannerTests")
+        .testTarget(name: "AgentDeckTests", dependencies: ["AgentDeck", "CSQLite"], path: "Tests/AgentDeckTests")
     ]
 )

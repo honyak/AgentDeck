@@ -26,8 +26,9 @@ struct LaunchSheet: View {
     @State private var permissionMode = ""
     @State private var namePrefix = ""
     @State private var continueLast = false
-    @State private var trustFolder = UserDefaults.standard.object(forKey: "launchTrustFolder") as? Bool ?? true
+    @State private var trustFolder = UserDefaults.standard.object(forKey: "launchTrustFolder") as? Bool ?? false
     @State private var projects: [String] = []
+    @State private var dropError: String?
     @State private var localModel = ""
     /// Read live: the list arrives a moment after the sheet opens.
     private var localModels: [String] { store.lmStudioModels }
@@ -106,8 +107,10 @@ struct LaunchSheet: View {
                                     .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                                     .onDrop(of: DropSupport.types, isTargeted: nil) { providers in
                                         DropSupport.paths(from: providers) { paths in
-                                            guard i < tasks.count, !paths.isEmpty else { return }
-                                            let add = paths.map(DropSupport.escaped).joined(separator: " ")
+                                            let (safe, refused) = DropSupport.typable(paths)
+                                            dropError = refused > 0 ? DropSupport.refusedMessage(refused) : nil
+                                            guard i < tasks.count, !safe.isEmpty else { return }
+                                            let add = safe.map(DropSupport.escaped).joined(separator: " ")
                                             tasks[i] += (tasks[i].isEmpty || tasks[i].hasSuffix(" ") ? "" : " ") + add + " "
                                         }
                                         return true
@@ -127,6 +130,11 @@ struct LaunchSheet: View {
                 }
                 .frame(minHeight: 36, maxHeight: 170)
                 .fixedSize(horizontal: false, vertical: tasks.count < 4)
+                if let dropError {
+                    Label(dropError, systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Button {
                     tasks.append("")
                 } label: {
@@ -199,7 +207,7 @@ struct LaunchSheet: View {
             GridRow {
                 Text("")
                 Toggle("Answer Claude's \"trust this folder\" prompt with Yes", isOn: $trustFolder)
-                    .help("Claude Code asks this for new folders, and every time for your home folder. With this on, AgentDeck picks Yes so the session starts without waiting for you, here and when you resume a chat from history.")
+                    .help("Off by default. Claude Code asks this for new folders, and every time for your home folder. With this on, AgentDeck picks Yes for the folder chosen here, and when you resume a chat from history in your home folder. Other resumed chats are never answered for you.")
             }
         }
     }

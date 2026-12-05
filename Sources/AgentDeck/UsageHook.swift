@@ -35,15 +35,14 @@ enum UsageHook {
         case otherStatusLine   // the user already has their own; leave it alone
     }
 
-    static var state: State {
+    static var state: State { state(settingsPath: settingsPath, command: scriptPath) }
+
+    static func state(settingsPath: String, command: String) -> State {
         guard let text = try? String(contentsOfFile: settingsPath, encoding: .utf8) else { return .notInstalled }
-        if text.contains(scriptPath) || text.contains("~/.agentdeck/statusline.sh") { return .installed }
+        if text.contains(command) || text.contains("~/.agentdeck/statusline.sh") { return .installed }
         return text.contains("\"statusLine\"") ? .otherStatusLine : .notInstalled
     }
 
-    /// Writes the script and adds a `statusLine` entry to ~/.claude/settings.json.
-    /// The settings file is edited as text so its layout and key order are untouched,
-    /// and a backup is kept next to it.
     static func writeScript() throws {
         let fm = FileManager.default
         try fm.createDirectory(atPath: statusDirectory, withIntermediateDirectories: true)
@@ -51,11 +50,18 @@ enum UsageHook {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptPath)
     }
 
+    /// Writes the script and adds a `statusLine` entry to ~/.claude/settings.json.
     static func install() throws {
-        let fm = FileManager.default
         try writeScript()
+        try addStatusLine(settingsPath: settingsPath, command: scriptPath)
+    }
 
-        switch state {
+    /// The settings file is edited as text so its layout and key order are untouched. A
+    /// symlinked settings file (kept in a dotfiles repo, say) stays a link: the file it points
+    /// to is the one rewritten, and it keeps its permissions. The backup next to `settingsPath`
+    /// is refreshed on every edit.
+    static func addStatusLine(settingsPath: String, command: String) throws {
+        switch state(settingsPath: settingsPath, command: command) {
         case .installed:
             return
         case .otherStatusLine:
@@ -63,19 +69,37 @@ enum UsageHook {
         case .notInstalled:
             break
         }
-        let original = (try? String(contentsOfFile: settingsPath, encoding: .utf8)) ?? "{\n}\n"
+        let fm = FileManager.default
+        let target = try realFile(settingsPath)
+        let original = (try? String(contentsOfFile: target, encoding: .utf8)) ?? "{\n}\n"
         guard let brace = original.firstIndex(of: "{") else {
             throw ControlError(message: "settings.json is not a JSON object.")
         }
         let body = original[original.index(after: brace)...]
         let isEmpty = body.trimmingCharacters(in: .whitespacesAndNewlines) == "}"
-        let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"\(scriptPath)\"\n  }" + (isEmpty ? "" : ",")
+        let entry = "\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": \"\(command)\"\n  }" + (isEmpty ? "" : ",")
         let updated = String(original[...brace]) + entry + body
         guard (try? JSONSerialization.jsonObject(with: Data(updated.utf8))) is [String: Any] else {
             throw ControlError(message: "Could not add the status line without breaking settings.json, so nothing was changed.")
         }
-        let backup = NSHomeDirectory() + "/.claude/settings.json.agentdeck-backup"
-        if !fm.fileExists(atPath: backup) { try? original.write(toFile: backup, atomically: true, encoding: .utf8) }
-        try updated.write(toFile: settingsPath, atomically: true, encoding: .utf8)
+        let permissions = (try? fm.attributesOfItem(atPath: target))?[.posixPermissions] as? NSNumber
+        let backup = settingsPath + ".agentdeck-backup"
+        try original.write(toFile: backup, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: permissions ?? 0o600], ofItemAtPath: backup)
+        try updated.write(toFile: target, atomically: true, encoding: .utf8)
+        if let permissions { try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: target) }
+    }
+
+    /// The file a path finally points to. A link to a missing file is refused rather than
+    /// replaced by a regular file.
+    private static func realFile(_ path: String) throws -> String {
+        if let resolved = realpath(path, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil {
+            throw ControlError(message: "settings.json is a link to a file that does not exist, so nothing was changed.")
+        }
+        return path
     }
 }

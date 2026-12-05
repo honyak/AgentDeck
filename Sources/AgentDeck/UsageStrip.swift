@@ -74,13 +74,13 @@ struct UsageMeterView: View {
                 .tracking(0.6)
                 .foregroundStyle(close ? AnyShapeStyle(heat(meter.percent)) : AnyShapeStyle(.secondary))
             bar.frame(width: 54, height: 6)
-            if close || hovering {
-                Text("\(Int(meter.percent.rounded()))%")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(close ? AnyShapeStyle(heat(meter.percent)) : AnyShapeStyle(.secondary))
-                    .transition(.opacity)
-            }
+            // Always laid out, so showing it on hover does not widen and shift the strip.
+            Text("\(Int(meter.percent.rounded()))%")
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(close ? AnyShapeStyle(heat(meter.percent)) : AnyShapeStyle(.secondary))
+                .frame(minWidth: 26, alignment: .leading)
+                .opacity(close || hovering ? 1 : 0)
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }

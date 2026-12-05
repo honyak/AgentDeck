@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Darwin
 
 struct ControlError: Error, LocalizedError {
@@ -207,20 +207,77 @@ enum TerminalControl {
         return folder
     }
 
+    /// When iTerm is starting (after a restart, say), it opens its own startup window a
+    /// moment after launch. Counting windows straight away found none, so a second window was
+    /// made and iTerm's stayed empty beside it. While iTerm is starting, wait for its windows
+    /// to settle, then use the startup window if it is a lone, fresh shell; otherwise add a
+    /// tab, so a restored window with a program or old output in it is never typed into.
     private static func openTab(command: String) throws -> String {
+        let starting = iTermStarting()
+        defer {
+            // The startup window is used once per iTerm launch: a second task launched a
+            // moment later must not be typed into the first one's still-quiet shell.
+            if starting { startupWindowTakenBy = itermApp()?.processIdentifier }
+        }
         return try run("""
+            set starting to \(starting ? "true" : "false")
             tell \(iterm)
                 activate
-                if (count of windows) = 0 then
-                    set w to (create window with default profile)
-                else
-                    set w to current window
-                    tell w to create tab with default profile
+                if starting then
+                    repeat 40 times
+                        if (count of windows) > 0 then exit repeat
+                        delay 0.1
+                    end repeat
+                    -- Restored windows open one after another: wait until the count holds.
+                    repeat 6 times
+                        set seen to (count of windows)
+                        delay 0.4
+                        if (count of windows) = seen then exit repeat
+                    end repeat
                 end if
-                tell current session of w to write text \(quote(command))
-                return tty of current session of w
+                set w to missing value
+                if starting and (count of windows) = 1 then
+                    set candidate to window 1
+                    if not (is hotkey window of candidate) and (count of tabs of candidate) = 1 ¬
+                        and (count of sessions of current tab of candidate) = 1 then
+                        set filled to 0
+                        repeat with p in paragraphs of (contents of current session of current tab of candidate)
+                            if (length of p) > 0 then set filled to filled + 1
+                        end repeat
+                        -- A fresh shell shows at most a login line and a prompt.
+                        if filled ≤ 3 then set w to candidate
+                    end if
+                end if
+                if w is missing value and (count of windows) > 0 then
+                    set w to current window
+                    if w is not missing value then tell w to create tab with default profile
+                end if
+                if w is missing value then
+                    set w to (create window with default profile)
+                end if
+                tell current session of current tab of w to write text \(quote(command))
+                return tty of current session of current tab of w
             end tell
             """)
+    }
+
+    /// The iTerm process whose startup window a launch has already used.
+    private static var startupWindowTakenBy: pid_t?
+
+    private static func itermApp() -> NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecode.iterm2").first
+    }
+
+    /// True when iTerm is not running, or launched in the last ten seconds and so may not
+    /// have opened its startup window yet. False when iTerm is set to open no window at
+    /// startup, so a launch never waits for one that will not come.
+    private static func iTermStarting() -> Bool {
+        let noWindow = CFPreferencesCopyAppValue("OpenNoWindowsAtStartup" as CFString,
+                                                 "com.googlecode.iterm2" as CFString) as? Bool ?? false
+        if noWindow { return false }
+        guard let app = itermApp() else { return true }
+        guard app.processIdentifier != startupWindowTakenBy, let launched = app.launchDate else { return false }
+        return Date().timeIntervalSince(launched) < 10
     }
 
     /// Claude Code asks "do you trust this folder" before starting in a folder it has not

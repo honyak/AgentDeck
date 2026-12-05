@@ -293,6 +293,18 @@ struct AgentSession: Identifiable, Equatable {
     var shortCwd: String { cwdLabel ?? Format.abbreviatePath(cwd) }
     var runningSubagents: Int { subagents.filter { !$0.finished }.count }
 
+    /// What a working agent is doing right now, for the line at the foot of both conversation
+    /// views: "Running Bash", "Writing" or "Thinking". Nil unless it is working.
+    var doingNow: String? {
+        guard state == .working else { return nil }
+        let last = info.feed.last { $0.kind != .note }
+        switch last?.kind {
+        case .tool: return "Running \(last?.title ?? "a tool")"
+        case .assistant: return "Writing"
+        default: return "Thinking"
+        }
+    }
+
     /// The part of the idle-compaction test that does not depend on the clock, so a view can
     /// decide to keep watching the time.
     var mayIdleCompact: Bool {

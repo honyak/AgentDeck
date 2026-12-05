@@ -398,6 +398,16 @@ struct ActivityTranscript: View {
                 }
             }
         }
+        // What it is doing now, as at the foot of the Deck's conversation.
+        if let doing = session.doingNow {
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                HStack(spacing: 8) {
+                    Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(Color.accentColor).frame(width: 18)
+                    Text("\(doing) · \(Format.elapsed(since: session.statusUpdatedAt, now: timeline.date))")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
 

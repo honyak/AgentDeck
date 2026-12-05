@@ -645,13 +645,10 @@ struct DeckChat: View {
     /// What the agent is doing right now, at the foot of the conversation.
     @ViewBuilder
     private var standing: some View {
-        if session.state == .working {
+        if let doing = session.doingNow {
             TimelineView(.periodic(from: .now, by: 1)) { timeline in
                 let dots = String(repeating: ".", count: Int(timeline.date.timeIntervalSinceReferenceDate) % 3 + 1)
-                let last = session.info.feed.last { $0.kind != .note }
-                let doing = last?.kind == .tool ? "RUNNING \((last?.title ?? "").uppercased())"
-                    : last?.kind == .assistant ? "WRITING" : "THINKING"
-                Text("● \(doing) · \(Format.elapsed(since: session.statusUpdatedAt, now: timeline.date).uppercased())\(dots)")
+                Text("● \(doing.uppercased()) · \(Format.elapsed(since: session.statusUpdatedAt, now: timeline.date).uppercased())\(dots)")
                     .font(DeckFont.label).foregroundStyle(pal[1])
             }
         } else if session.mayIdleCompact {

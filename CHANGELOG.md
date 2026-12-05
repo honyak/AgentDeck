@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.17.1
+
+- Starting an agent while iTerm is launching uses iTerm's startup window instead of opening a second one.
+- Activity shows what a working agent is doing now, as the Deck does.
+
 ## 0.17.0
 
 - Plan limits move into the title bar as one slim bar per limit, with numbers shown past 75% or on hover.

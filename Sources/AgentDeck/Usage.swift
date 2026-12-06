@@ -48,6 +48,20 @@ enum Palette {
     static let yellow = dynamic(light: 0xf2a600, dark: 0xd28e05)
     static let red = dynamic(light: 0xec4647, dark: 0xeb6263)
     static let track = Color.primary.opacity(0.1)
+    /// A fill with room left: no hue, so colour on a meter only ever means "close" or "full".
+    static let calm = dynamic(light: 0x8e8e93, dark: 0xa1a1a6)
+
+    /// Every usage meter (plan limits, context): calm, then yellow, then red.
+    static func level(_ percent: Double, warn: Double = levelWarn, alarm: Double = 90) -> Color {
+        percent >= alarm ? red : percent >= warn ? yellow : calm
+    }
+    static let levelWarn: Double = 70
+
+    /// `level` for small text: the light-mode yellow and red are too pale to read at 9 pt.
+    static func levelText(_ percent: Double) -> Color {
+        percent >= 90 ? dynamic(light: 0xc62828, dark: 0xeb6263)
+            : percent >= levelWarn ? dynamic(light: 0x9a6a00, dark: 0xd28e05) : calm
+    }
 
     private static func dynamic(light: Int, dark: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
@@ -59,7 +73,7 @@ enum Palette {
 
     /// Context fill: calm until it is worth acting on. Always shown with its percentage.
     static func context(_ fraction: Double) -> Color {
-        fraction >= 0.85 ? red : fraction >= 0.6 ? yellow : blue
+        level(fraction * 100, warn: 60, alarm: 85)
     }
 }
 
@@ -112,7 +126,7 @@ struct PlanUsage: Equatable {
     var updated: Date
 
     static func color(_ percent: Double) -> Color {
-        percent >= 90 ? Palette.red : percent >= 70 ? Palette.yellow : Palette.blue
+        Palette.level(percent)
     }
 }
 

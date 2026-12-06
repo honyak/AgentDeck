@@ -42,7 +42,7 @@ struct ContentView: View {
                         }
                     } header: {
                         HStack {
-                            Text("\(provider.title) terminals").foregroundStyle(provider.labelColor)
+                            Text("\(provider.title) terminals")
                             Spacer()
                             Text("\(store.sessions(for: provider).count)").monospacedDigit()
                         }

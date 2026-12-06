@@ -3,21 +3,6 @@ import Charts
 import AppKit
 
 extension AgentProvider {
-    /// Stronger text shades keep the provider accents readable in both appearances.
-    var labelColor: Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let hex: Int
-            switch self {
-            case .claude: hex = dark ? 0xffb86b : 0x985012
-            case .codex: hex = dark ? 0x6ad7df : 0x0b646b
-            case .lmStudio: hex = dark ? 0xb3a6ff : 0x4a3bb0
-            }
-            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255,
-                           green: CGFloat((hex >> 8) & 0xff) / 255,
-                           blue: CGFloat(hex & 0xff) / 255, alpha: 1)
-        })
-    }
 }
 
 extension Date {
@@ -136,9 +121,9 @@ struct ProviderBadge: View {
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(provider.color.opacity(0.12), in: Capsule())
-            .overlay(Capsule().strokeBorder(provider.color.opacity(0.35), lineWidth: 0.5))
-            .foregroundStyle(provider.labelColor)
+            // Named, not coloured: hues belong to models and to states.
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.2), lineWidth: 0.5))
             .accessibilityLabel("\(provider.title) chat")
     }
 }

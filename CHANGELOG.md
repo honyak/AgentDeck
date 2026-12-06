@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.18.1
+
+- The "trust this folder" prompt is answered in Claude Code's current layout, where the options are unnumbered and "No, exit" comes first; the cursor is moved to Yes from wherever it starts.
+- Resuming or launching while iTerm is closed waits for its startup window's shell before typing, so the first click no longer leaves an empty tab.
+
 ## 0.18.0
 
 - Launch and resume commands are written to a private script file and run with one fixed typed line, so folder names never reach the shell as keystrokes.

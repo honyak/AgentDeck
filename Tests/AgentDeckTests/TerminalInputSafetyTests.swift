@@ -137,8 +137,8 @@ final class TerminalInputSafetyTests: XCTestCase {
 
     func testTrustDialogForTheLaunchedFolderIsAnswered() {
         let folder = "/Users/someone/repos/project"
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: dialog(folder), folder: folder), .answer)
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: dialog(folder), folder: folder + "/"), .answer)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: dialog(folder), folder: folder), .answer(moves: 0))
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: dialog(folder), folder: folder + "/"), .answer(moves: 0))
         // Older boxed layout.
         let boxed = """
         ╭──────────────────────────────────────────╮
@@ -150,16 +150,123 @@ final class TerminalInputSafetyTests: XCTestCase {
         │   2. No, exit                            │
         ╰──────────────────────────────────────────╯
         """
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: boxed, folder: folder), .answer)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: boxed, folder: folder), .answer(moves: 0))
+    }
+
+    /// Claude Code 2.1.3xx: unnumbered options, No first and selected, and a link line.
+    private func currentDialog(_ folder: String, cursorOnYes: Bool = false) -> String {
+        """
+        Last login: Sun Dec  6 14:08:05 on ttys000
+        source ~/.agentdeck/run/x.sh
+        ➜  ~ source ~/.agentdeck/run/x.sh
+
+        ────────────────────────────────────────────────────────────
+         Accessing workspace:
+
+         \(folder)
+
+         Quick safety check: Is this a project you created or one you trust? (Like your own
+         code, a well-known open source project, or work from your team). If not, take a
+         moment to review what's in this folder first.
+
+         Claude Code'll be able to read, edit, and execute files here. This is your home
+         folder, so Yes lasts for this session only.
+
+         Security guide
+
+         \(cursorOnYes ? "  No, exit" : "❯ No, exit")
+         \(cursorOnYes ? "❯ Yes, I trust this folder" : "  Yes, I trust this folder")
+
+         Enter to confirm · Esc to cancel
+
+
+        """
+    }
+
+    func testCurrentDialogMovesTheCursorFromNoToYes() {
+        let home = NSHomeDirectory()
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog(home), folder: home), .answer(moves: 1))
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog("~"), folder: home), .answer(moves: 1))
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog(home, cursorOnYes: true), folder: home), .answer(moves: 0))
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog("/Users/someone/elsewhere"), folder: home), .wait)
+        // Without a cursor on either option it is not certain which one Return would pick.
+        let noCursor = currentDialog(home).replacingOccurrences(of: "❯ No, exit", with: "  No, exit")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: noCursor, folder: home), .wait)
+        // The options must be next to each other.
+        let apart = currentDialog(home).replacingOccurrences(of: "❯ No, exit\n", with: "❯ No, exit\n\n")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: apart, folder: home), .wait)
+        for footer in ["  ? for shortcuts", "  ⏵⏵ auto mode on (shift+tab to cycle)"] {
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog(home) + footer, folder: home), .stop)
+        }
+    }
+
+    func testReturnIsSentOnlyOnceTheCursorIsOnYes() {
+        let down = "tell s to write text ((character id 27) & \"[B\") newline NO"
+        let up = "tell s to write text ((character id 27) & \"[A\") newline NO"
+        let enter = "tell s to write text (character id 13) newline NO"
+        XCTAssertEqual(TerminalControl.trustAnswerKeys(moves: 0), enter)
+        let one = TerminalControl.trustAnswerKeys(moves: 1)
+        XCTAssertEqual(one, down)
+        XCTAssertFalse(one.contains(enter), "an arrow and Return never go out together")
+        let two = TerminalControl.trustAnswerKeys(moves: -2)
+        XCTAssertEqual(two.components(separatedBy: up).count - 1, 2)
+        XCTAssertFalse(two.contains(enter) || two.contains(down))
+    }
+
+    func testCursorFormsAndLayoutsGiveTheMovesToYes() {
+        let folder = "/Users/someone/repos/project"
+        // Numbered layout with the cursor moved down to No.
+        let onNo = dialog(folder).replacingOccurrences(of: "❯ 1. Yes", with: "  1. Yes").replacingOccurrences(of: "  2. No, exit", with: "❯ 2. No, exit")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: onNo, folder: folder), .answer(moves: -1))
+        for cursor in ["›", ">"] {
+            let other = currentDialog(folder).replacingOccurrences(of: "❯ No, exit", with: "\(cursor) No, exit")
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: other, folder: folder), .answer(moves: 1), cursor)
+        }
+        // The current options inside the older box.
+        let boxed = """
+        ╭──────────────────────────────────────────╮
+        │ Do you trust the files in this folder?   │
+        │                                          │
+        │ \(folder)             │
+        │                                          │
+        │ ❯ No, exit                               │
+        │   Yes, I trust this folder               │
+        ╰──────────────────────────────────────────╯
+        """
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: boxed, folder: folder), .answer(moves: 1))
+    }
+
+    func testMoreLinesUnderTheOptionsStopTheMatch() {
+        // Fails safe: if Claude Code adds lines below the menu, nothing is answered.
+        let home = NSHomeDirectory()
+        let longer = currentDialog(home).replacingOccurrences(of: "Enter to confirm · Esc to cancel",
+                                                             with: "Enter to confirm · Esc to cancel\n one\n two\n three")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: longer, folder: home), .wait)
+    }
+
+    func testAnUnnumberedReplyShowingTheOptionsIsNotAnswered() {
+        let folder = "/Users/someone/repos/project"
+        let reply = """
+        ⏺ It now looks like this:
+
+          \(folder)
+
+          No, exit
+          Yes, I trust this folder
+        """
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: reply, folder: folder), .wait)
+        // The same reply drawn with a cursor, inside a live session: its input box stops the check.
+        let withCursor = reply.replacingOccurrences(of: "  No, exit", with: "❯ No, exit")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: withCursor + "\n────\n❯\n────\n  ? for shortcuts", folder: folder), .stop)
     }
 
     func testTrustDialogMatchesAWrappedPathAndTheHomeShorthand() {
         let long = "/Users/someone/" + String(repeating: "deeply-nested-folder/", count: 4) + "project"
         let wrapped = dialog(long).replacingOccurrences(of: " " + long, with: " " + long.prefix(40) + "\n " + long.dropFirst(40))
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: wrapped, folder: long), .answer)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: wrapped, folder: long), .answer(moves: 0))
         let home = NSHomeDirectory()
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: dialog("~/repos/app"), folder: home + "/repos/app"), .answer)
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: dialog("~"), folder: home), .answer)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: dialog("~/repos/app"), folder: home + "/repos/app"), .answer(moves: 0))
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: dialog("~"), folder: home), .answer(moves: 0))
     }
 
     func testTrustDialogForAnotherFolderIsNotAnswered() {
@@ -202,7 +309,7 @@ final class TerminalInputSafetyTests: XCTestCase {
         }
         // A starship or pure shell prompt with the typed line on it is not the input box.
         let shell = dialog(folder).replacingOccurrences(of: "nick@mac ~ % cd '\(folder)' && claude", with: "❯ source ~/.agentdeck/run/x.sh")
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: shell, folder: folder), .answer)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: shell, folder: folder), .answer(moves: 0))
     }
 
     func testAReplyShowingTheDialogAboveOtherOutputIsNotAnswered() {

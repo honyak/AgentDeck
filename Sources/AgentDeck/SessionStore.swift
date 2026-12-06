@@ -385,11 +385,13 @@ final class SessionStore {
 
     /// Watches a freshly opened tab for Claude's trust prompt for `folder` and says yes for
     /// the user, who chose that folder. Stops once answered, once the session's own prompt is
-    /// up, or after about fifteen seconds.
-    private func answerTrust(tty: String, folder: String, attemptsLeft: Int) {
+    /// up or its tab is gone, or after about thirty seconds, which covers iTerm and the shell
+    /// starting cold. An AppleScript error (iTerm busy launching) is only a reason to look again.
+    private func answerTrust(tty: String, folder: String, attemptsLeft: Int = 30) {
         guard attemptsLeft > 0, tty.hasPrefix("/dev/") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            guard let check = try? TerminalControl.checkTrustPrompt(tty: tty, folder: folder), check == .wait else { return }
+            let check = (try? TerminalControl.checkTrustPrompt(tty: tty, folder: folder)) ?? .wait
+            guard check == .wait else { return }
             self.answerTrust(tty: tty, folder: folder, attemptsLeft: attemptsLeft - 1)
         }
     }
@@ -727,7 +729,7 @@ final class SessionStore {
         // Answer it there, under the same New Session setting; never elsewhere.
         if s.provider == .claude,
            Self.answersTrustOnResume(cwd: s.cwd, enabled: UserDefaults.standard.object(forKey: "launchTrustFolder") as? Bool ?? false) {
-            answerTrust(tty: openedTTY, folder: s.cwd.isEmpty ? NSHomeDirectory() : s.cwd, attemptsLeft: 15)
+            answerTrust(tty: openedTTY, folder: s.cwd.isEmpty ? NSHomeDirectory() : s.cwd)
         }
         // A trust prompt may delay startup. Later clicks focus the tab already
         // opened instead of spawning a second process for the same conversation.
@@ -751,7 +753,7 @@ final class SessionStore {
                 let name = namePrefix.isEmpty ? nil : (tasks.count > 1 ? "\(namePrefix)-\(i + 1)" : namePrefix)
                 let tty = try TerminalControl.launch(directory: directory, prompt: task, model: model, effort: effort,
                                                      permissionMode: permissionMode, name: name, continueLast: continueLast)
-                if trustFolder { answerTrust(tty: tty, folder: directory.isEmpty ? NSHomeDirectory() : directory, attemptsLeft: 15) }
+                if trustFolder { answerTrust(tty: tty, folder: directory.isEmpty ? NSHomeDirectory() : directory) }
             }
         }
     }

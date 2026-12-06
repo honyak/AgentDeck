@@ -234,6 +234,19 @@ enum TerminalControl {
         }
         return try run("""
             set starting to \(starting ? "true" : "false")
+            -- iTerm can refuse events for a moment while it launches; ask again until it answers.
+            if starting then
+                repeat 50 times
+                    try
+                        with timeout of 2 seconds
+                            tell \(iterm) to count of windows
+                        end timeout
+                        exit repeat
+                    on error
+                        delay 0.2
+                    end try
+                end repeat
+            end if
             tell \(iterm)
                 activate
                 if starting then
@@ -250,16 +263,33 @@ enum TerminalControl {
                 end if
                 set w to missing value
                 if starting and (count of windows) = 1 then
-                    set candidate to window 1
-                    if not (is hotkey window of candidate) and (count of tabs of candidate) = 1 ¬
-                        and (count of sessions of current tab of candidate) = 1 then
-                        set filled to 0
-                        repeat with p in paragraphs of (contents of current session of current tab of candidate)
-                            if (length of p) > 0 then set filled to filled + 1
-                        end repeat
-                        -- A fresh shell shows at most a login line and a prompt.
-                        if filled ≤ 3 then set w to candidate
-                    end if
+                    try
+                        set candidate to window 1
+                        if not (is hotkey window of candidate) and (count of tabs of candidate) = 1 ¬
+                            and (count of sessions of current tab of candidate) = 1 then
+                            -- Text written before the window's shell is running is lost, so wait
+                            -- until it has printed something: the login line or its prompt.
+                            -- If it prints nothing in five seconds a new tab is used instead.
+                            set filled to 0
+                            set screen to ""
+                            repeat 50 times
+                                with timeout of 2 seconds
+                                    set screen to contents of current session of current tab of candidate
+                                end timeout
+                                set filled to 0
+                                repeat with p in paragraphs of screen
+                                    if (length of p) > 0 then set filled to filled + 1
+                                end repeat
+                                if filled > 0 then exit repeat
+                                delay 0.1
+                            end repeat
+                            -- A fresh shell shows at most a login line and a prompt, and never
+                            -- a line this app typed: a second launch must not type into the first.
+                            if filled > 0 and filled ≤ 3 and screen does not contain "agentdeck/run/" then set w to candidate
+                        end if
+                    on error
+                        set w to missing value
+                    end try
                 end if
                 if w is missing value and (count of windows) > 0 then
                     set w to current window
@@ -268,8 +298,10 @@ enum TerminalControl {
                 if w is missing value then
                     set w to (create window with default profile)
                 end if
-                tell current session of current tab of w to write text \(quote(line))
-                return tty of current session of current tab of w
+                set s to current session of current tab of w
+                set opened to tty of s
+                tell s to write text \(quote(line))
+                return opened
             end tell
             """)
     }
@@ -342,9 +374,9 @@ enum TerminalControl {
     #endif
 
     enum TrustPromptCheck: Equatable {
-        case answer     // the trust dialog for this folder is on screen
-        case wait       // nothing yet; look again shortly
-        case stop       // the session's own prompt is up, or the tab is gone: never answer now
+        case answer(moves: Int) // the dialog for this folder is up; arrow presses from the cursor to Yes (down is positive)
+        case wait               // nothing yet, or the cursor was just moved; look again shortly
+        case stop               // answered, the session's own prompt is up, or the tab is gone
     }
 
     /// Claude Code asks "do you trust this folder" before starting in a folder it has not
@@ -365,14 +397,12 @@ enum TerminalControl {
             """)
         guard result.hasPrefix("found\n") else { return .stop }
         let check = trustPromptCheck(screen: String(result.dropFirst(6)), folder: folder)
-        if check == .answer {
-            try withSession(tty: tty, body: """
-                tell s to write text ((character id 27) & "[B") newline NO
-                delay 0.3
-                tell s to write text (character id 13) newline NO
-                """)
-        }
-        return check
+        guard case .answer(let moves) = check else { return check }
+        // Return confirms whatever is selected, and in the current layout that starts as
+        // "No, exit". So the cursor is moved on one look and Return sent only on a later one
+        // that shows it on Yes: a lost or garbled arrow is sent again, never confirmed.
+        try withSession(tty: tty, body: trustAnswerKeys(moves: moves))
+        return moves == 0 ? .stop : .wait
     }
 
     /// For a tab opened by `launch` or `resume`. True once answered or once there is no
@@ -384,23 +414,35 @@ enum TerminalControl {
     }
     #endif
 
+    /// Return when the cursor is on Yes; otherwise only the arrows that move it there.
+    static func trustAnswerKeys(moves: Int) -> String {
+        guard moves != 0 else { return "tell s to write text (character id 13) newline NO" }
+        let arrow = "tell s to write text ((character id 27) & \"\(moves > 0 ? "[B" : "[A")\") newline NO"
+        return Array(repeating: arrow, count: abs(moves)).joined(separator: "\ndelay 0.15\n")
+    }
+
     /// Decides from the screen text alone. Only the foot of the screen counts, and only
-    /// with the dialog's own shape: a numbered "Yes, I trust this folder" option followed by
-    /// a "No, ..." option within the last few lines, and the launched folder alone on a line
-    /// above them. Once anything of Claude Code's own input box or footer shows, the dialog
-    /// is over and nothing printed later can count. When unsure, it does not answer.
+    /// with the dialog's own shape: a "Yes, I trust this folder" option and a "No, ..." option
+    /// on adjacent lines among the last few, one of them under the menu cursor, and the
+    /// launched folder alone on a line above them. Claude Code has shown the options numbered
+    /// with Yes first, and unnumbered with No first and selected, so the answer moves the
+    /// cursor from wherever it is. Once anything of Claude Code's own input box or footer
+    /// shows, the dialog is over and nothing printed later can count. When unsure, it does
+    /// not answer.
     static func trustPromptCheck(screen: String, folder: String) -> TrustPromptCheck {
         let foot = Array(screen.components(separatedBy: .newlines).suffix(25)).map(stripFrame)
         if foot.contains(where: isSessionChrome) { return .stop }
-        // The real dialog sits at the foot: after "No" come at most a hint line and a border.
-        let lastLines = foot.filter { !$0.isEmpty }.suffix(4)
-        guard lastLines.contains(where: { optionText($0)?.hasPrefix("No, ") == true }),
-              let yes = foot.lastIndex(where: { optionText($0)?.hasPrefix("Yes, I trust this folder") == true }),
-              foot[yes...].contains(where: { optionText($0)?.hasPrefix("No, ") == true }) else { return .wait }
+        guard let yes = foot.lastIndex(where: { optionText($0).hasPrefix("Yes, I trust this folder") }),
+              let no = [yes - 1, yes + 1].first(where: { foot.indices.contains($0) && optionText(foot[$0]).hasPrefix("No, ") })
+        else { return .wait }
+        // The real dialog sits at the foot: after the options come at most a hint line and a border.
+        let lastLines = foot.indices.filter { !foot[$0].isEmpty }.suffix(4)
+        guard lastLines.contains(yes), lastLines.contains(no),
+              let cursor = [yes, no].first(where: { hasMenuCursor(foot[$0]) }) else { return .wait }
         // A long path wraps onto several lines; a blank line ends it.
         var paragraphs: [String] = []
         var current = ""
-        for line in foot[..<yes] {
+        for line in foot[..<min(yes, no)] {
             if line.isEmpty {
                 if !current.isEmpty { paragraphs.append(current) }
                 current = ""
@@ -410,7 +452,7 @@ enum TerminalControl {
         }
         if !current.isEmpty { paragraphs.append(current) }
         let names = folderNames(folder)
-        return paragraphs.contains(where: names.contains) ? .answer : .wait
+        return paragraphs.contains(where: names.contains) ? .answer(moves: yes - cursor) : .wait
     }
 
     /// The ways Claude Code may print a folder: as given, resolved, or under `~`.
@@ -445,10 +487,15 @@ enum TerminalControl {
         line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "│┃|")))
     }
 
-    /// "Yes, ..." from a menu line such as "❯ 1. Yes, ..."; nil when the line is not a numbered option.
-    private static func optionText(_ line: String) -> String? {
-        guard let match = line.range(of: "^[❯›>]?\\s*[0-9]\\.\\s+", options: .regularExpression) else { return nil }
+    /// A menu line without its cursor and number: "Yes, ..." from "❯ 1. Yes, ..." or "  Yes, ...".
+    /// Callers match the option's own words.
+    private static func optionText(_ line: String) -> String {
+        guard let match = line.range(of: "^[❯›>]?\\s*(?:[0-9]\\.\\s+)?", options: .regularExpression) else { return line }
         return String(line[match.upperBound...])
+    }
+
+    private static func hasMenuCursor(_ line: String) -> Bool {
+        line.range(of: "^[❯›>]\\s", options: .regularExpression) != nil
     }
 
     static func terminate(pid: Int32) {

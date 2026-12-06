@@ -61,7 +61,7 @@ struct HistoryView: View {
                                 }
                             } header: {
                                 HStack {
-                                    Text(group.title).foregroundStyle(group.labelColor)
+                                    Text(group.title)
                                     Spacer()
                                     Text("\(chats.count)").monospacedDigit()
                                 }
@@ -133,17 +133,16 @@ struct HistoryView: View {
 
     private func providerPill(_ item: AgentProvider?) -> some View {
         let selected = provider == item
-        let accent = item?.color ?? Color.secondary
         return Button {
             provider = item
         } label: {
             Text(item?.title ?? "All")
                 .font(.callout.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? (item?.labelColor ?? Color.primary) : Color.primary)
+                .foregroundStyle(Color.primary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
-                .background(selected ? accent.opacity(0.14) : Color.primary.opacity(0.04), in: Capsule())
-                .overlay(Capsule().strokeBorder(selected ? accent.opacity(0.65) : Color.primary.opacity(0.16), lineWidth: selected ? 1.25 : 0.5))
+                .background(Color.primary.opacity(selected ? 0.14 : 0.04), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(selected ? 0.5 : 0.16), lineWidth: selected ? 1.25 : 0.5))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

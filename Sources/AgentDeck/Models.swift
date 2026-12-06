@@ -15,13 +15,6 @@ enum AgentProvider: String, CaseIterable, Identifiable {
         case .lmStudio: "LM Studio"
         }
     }
-    var color: Color {
-        switch self {
-        case .claude: .orange
-        case .codex: .teal
-        case .lmStudio: .indigo
-        }
-    }
     /// The command-line agent that runs in the terminal for this provider.
     var cliName: String {
         switch self {
@@ -385,6 +378,13 @@ enum Format {
         if s.contains("sonnet") { return .blue }
         if s.contains("haiku") { return .teal }
         return .gray
+    }
+
+    /// The colour of the model a plan limit is for ("Weekly, Fable"), or nil for a limit on
+    /// every model.
+    static func modelCapColor(_ title: String) -> Color? {
+        let s = title.lowercased()
+        return ["fable", "mythos", "opus", "sonnet", "haiku"].first(where: s.contains).map { modelColor($0) }
     }
 }
 

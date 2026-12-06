@@ -1,7 +1,9 @@
 import SwiftUI
 
 /// Every plan limit at a glance, small enough for the window's title bar: a slim bar per
-/// limit, coloured by how full it is. A number shows only once a limit is close, or on hover.
+/// limit, grey with room left, then yellow and red as it fills (`Palette.level`). A limit
+/// on one model carries that model's colour as a dot. A number shows only once a limit is
+/// close, or on hover.
 struct UsageStrip: View {
     struct Meter: Identifiable, Equatable {
         let id: String
@@ -19,15 +21,18 @@ struct UsageStrip: View {
     let meters: [Meter]
     var style: Style = .lines
     /// From this percent the number shows without hovering.
-    var closeAt: Double = 75
+    var closeAt: Double = Palette.levelWarn
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: groups.count > 1 ? 24 : 14) {
             ForEach(groups, id: \.provider) { group in
                 HStack(spacing: 10) {
-                    // Which plan, as a dot in its colour; the bars say the rest.
-                    Circle().fill(group.provider.color).frame(width: 5, height: 5)
-                        .help("\(group.provider.title) plan")
+                    // With more than one plan, each group is named: both have a "5H".
+                    if groups.count > 1 {
+                        Text(group.provider.title)
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(group.meters) { meter in
                         UsageMeterView(meter: meter, style: style, closeAt: closeAt)
                     }
@@ -43,17 +48,6 @@ struct UsageStrip: View {
         for meter in meters where !order.contains(meter.provider) { order.append(meter.provider) }
         return order.map { provider in (provider, meters.filter { $0.provider == provider }) }
     }
-
-    /// Cool while there is room, sweeping round the colour wheel (teal, blue, violet, magenta)
-    /// to a hot pink as a limit fills. Round the wheel rather than across it, so no point on
-    /// the way turns grey.
-    static func heat(_ percent: Double, light: Bool = false) -> Color {
-        let p = min(max(percent, 0), 100) / 100
-        // Most of the sweep is kept for the last half, where it matters.
-        let eased = p < 0.5 ? p * 0.6 : 0.3 + (p - 0.5) * 1.4
-        // On a light title bar the same hues, deeper, so the cool end still reads.
-        return Color(hue: 0.49 + 0.47 * eased, saturation: light ? 0.8 + 0.1 * p : 0.62 + 0.2 * p, brightness: light ? 0.82 : 1)
-    }
 }
 
 /// One limit: a tiny label and a slim bar.
@@ -62,23 +56,26 @@ struct UsageMeterView: View {
     let style: UsageStrip.Style
     let closeAt: Double
     @State private var hovering = false
-    @Environment(\.colorScheme) private var scheme
 
     private var close: Bool { meter.percent >= closeAt }
-    private func heat(_ percent: Double) -> Color { UsageStrip.heat(percent, light: scheme == .light) }
+    private var fill: Color { Palette.level(meter.percent) }
+    private var text: Color { Palette.levelText(meter.percent) }
 
     var body: some View {
         HStack(spacing: 5) {
+            if let model = Format.modelCapColor(meter.title) {
+                Circle().fill(model).frame(width: 5, height: 5)
+            }
             Text(meter.label)
                 .font(.system(size: 9, weight: .semibold, design: .rounded))
                 .tracking(0.6)
-                .foregroundStyle(close ? AnyShapeStyle(heat(meter.percent)) : AnyShapeStyle(.secondary))
+                .foregroundStyle(close ? AnyShapeStyle(text) : AnyShapeStyle(.secondary))
             bar.frame(width: 54, height: 6)
             // Always laid out, so showing it on hover does not widen and shift the strip.
             Text("\(Int(meter.percent.rounded()))%")
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(close ? AnyShapeStyle(heat(meter.percent)) : AnyShapeStyle(.secondary))
+                .foregroundStyle(close ? AnyShapeStyle(text) : AnyShapeStyle(.secondary))
                 .frame(minWidth: 26, alignment: .leading)
                 .opacity(close || hovering ? 1 : 0)
         }
@@ -93,17 +90,13 @@ struct UsageMeterView: View {
 
     @ViewBuilder private var bar: some View {
         let fraction = min(max(meter.percent / 100, 0), 1)
-        let hot = heat(meter.percent)
         switch style {
         case .lines:
             GeometryReader { g in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.09))
-                    Capsule()
-                        .fill(LinearGradient(colors: [heat(0), hot], startPoint: .leading, endPoint: .trailing))
+                    Capsule().fill(Palette.track)
+                    Capsule().fill(fill)
                         .frame(width: max(g.size.width * fraction, fraction > 0 ? 6 : 0))
-                        // A soft glow, stronger as the limit gets close.
-                        .shadow(color: hot.opacity(close ? 0.75 : 0.35), radius: close ? 4 : 2)
                 }
             }
             .frame(height: 4)
@@ -113,8 +106,7 @@ struct UsageMeterView: View {
                 ForEach(0..<count, id: \.self) { i in
                     let lit = Double(i) < fraction * Double(count) - 0.001
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(lit ? heat(Double(i + 1) / Double(count) * 100) : Color.primary.opacity(0.09))
-                        .shadow(color: lit && close ? hot.opacity(0.6) : .clear, radius: 2)
+                        .fill(lit ? fill : Palette.track)
                 }
             }
         }

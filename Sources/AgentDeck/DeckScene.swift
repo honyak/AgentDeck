@@ -923,7 +923,7 @@ struct DeckPainter {
         case .lmStudio:
             sprite(Self.headlamp, x, y - 1, ink: ink)
             // At night the lamp is lit: a paler lens, and a little light thrown around it.
-            let lens = pal.dark ? Color(red: 0.70, green: 0.65, blue: 1) : AgentProvider.lmStudio.color
+            let lens = pal.dark ? Color(red: 0.70, green: 0.65, blue: 1) : Color(red: 0.35, green: 0.34, blue: 0.84)
             if pal.dark {
                 let cx = CGFloat(x + 7) * s, cy = CGFloat(y + 1) * s, reach = 7 * s
                 ctx.fill(Path(ellipseIn: CGRect(x: cx - reach, y: cy - reach, width: reach * 2, height: reach * 2)),

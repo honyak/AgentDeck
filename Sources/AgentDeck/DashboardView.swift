@@ -37,7 +37,7 @@ struct DashboardView: View {
                     let chats = store.sessions(for: provider)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
-                            Text(provider.title).font(.headline).foregroundStyle(provider.labelColor)
+                            Text(provider.title).font(.headline)
                             Text("\(chats.count)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
@@ -326,7 +326,11 @@ struct PlanUsageCard: View {
     private func meter(_ m: Meter) -> some View {
         let fraction = min(1, max(0, m.percent / 100))
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let model = Format.modelCapColor(m.title) {
+                    Circle().fill(model).frame(width: 7, height: 7)
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                }
                 Text(m.title).font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Text("\(Int(m.percent.rounded()))%").font(.title2.weight(.semibold).monospacedDigit())

@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.18.2
+
+- Each colour has one meaning. Usage meters (plan limits and context) are grey with room left, then yellow, then red; the gradient in the title bar is gone.
+- A limit on one model carries that model's colour, matching its badge. Providers are shown by name rather than colour.
+
 ## 0.18.1
 
 - The "trust this folder" prompt is answered in Claude Code's current layout, where the options are unnumbered and "No, exit" comes first; the cursor is moved to Yes from wherever it starts.

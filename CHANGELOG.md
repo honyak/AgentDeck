@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.18.3
+
+- The "trust this folder" prompt is found wherever it is drawn. In a new tab it sits at the top with the rest of the screen empty, and only the bottom rows were being read, so it went unanswered in most new tabs and resumes.
+- When iTerm is closed, the first launch or resume goes into its startup window again. Empty rows were counted as output, so that window always looked used and a second tab was opened beside it.
+
 ## 0.18.2
 
 - Each colour has one meaning. Usage meters (plan limits and context) are grey with room left, then yellow, then red; the gradient in the title bar is gone.

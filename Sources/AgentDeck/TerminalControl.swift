@@ -452,6 +452,10 @@ enum TerminalControl {
         let lastLines = foot.indices.filter { !foot[$0].isEmpty }.suffix(4)
         guard lastLines.contains(yes), lastLines.contains(no),
               let cursor = [yes, no].first(where: { hasMenuCursor(foot[$0]) }) else { return .wait }
+        // A dialog that was dismissed stays on screen with the shell's prompt under it, and
+        // keys sent then would go to the shell. Only the dialog's own hint and border may follow.
+        let after = foot[(max(yes, no) + 1)...].filter { !isBorder($0) }.joined().filter { !$0.isWhitespace }
+        guard after.isEmpty || after == "Entertoconfirm·Esctocancel" else { return .wait }
         // A long path wraps onto several lines; a blank line ends it.
         var paragraphs: [String] = []
         var current = ""
@@ -495,9 +499,14 @@ enum TerminalControl {
         return ["❯", ">", "›"].contains(line) || line.hasPrefix("> Try \"") || line.hasPrefix("❯ Try \"")
     }
 
+    /// An empty line, or one drawn only with box characters.
+    private static func isBorder(_ line: String) -> Bool {
+        line.unicodeScalars.allSatisfy { (0x2500...0x257F).contains($0.value) }
+    }
+
     /// A screen line without the dialog's border and surrounding spaces.
     private static func stripFrame(_ line: String) -> String {
-        line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "│┃|")))
+        line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "│┃|\u{0}")))
     }
 
     /// A menu line without its cursor and number: "Yes, ..." from "❯ 1. Yes, ..." or "  Yes, ...".

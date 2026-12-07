@@ -225,6 +225,20 @@ final class TerminalInputSafetyTests: XCTestCase {
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen("", rows: 78), folder: home), .wait)
     }
 
+    func testADismissedDialogAboveAShellPromptIsLeftAlone() {
+        // Answered with No or Esc by hand: the last frame stays, and keys would go to the shell.
+        let home = NSHomeDirectory()
+        let folder = "/Users/someone/repos/project"
+        for prompt in ["someone@mac ~ % ", "➜  ~ ", "$ ", "someone@mac ~ % ls"] {
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(home) + prompt, rows: 78), folder: home), .wait, prompt)
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(home, cursorOnYes: true) + prompt, rows: 78), folder: home), .wait, prompt)
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(dialog(folder) + "\n" + prompt, rows: 78), folder: folder), .wait, prompt)
+        }
+        // The hint wrapped onto two lines in a narrow tab is still the dialog's own.
+        let wrapped = currentDialog(home).replacingOccurrences(of: "Enter to confirm · Esc to cancel", with: "Enter to confirm · Esc to\n cancel")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(wrapped, rows: 78), folder: home), .answer(moves: 1))
+    }
+
     func testANarrowTabsLongerDialogIsAnswered() {
         // At forty columns the same dialog wraps onto about thirty lines.
         let home = NSHomeDirectory()

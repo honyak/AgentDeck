@@ -200,6 +200,80 @@ final class TerminalInputSafetyTests: XCTestCase {
         }
     }
 
+    /// The screen as iTerm reports it: every row, the empty ones as a single space.
+    private func iTermScreen(_ printed: String, rows: Int) -> String {
+        let lines = printed.components(separatedBy: "\n")
+        return (lines + Array(repeating: " ", count: max(0, rows - lines.count))).joined(separator: "\n") + "\n"
+    }
+
+    func testDialogAtTheTopOfATallNewTabIsAnswered() {
+        let home = NSHomeDirectory()
+        let folder = "/Users/someone/repos/project"
+        for rows in [24, 40, 78, 120] {
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(home), rows: rows), folder: home),
+                           .answer(moves: 1), "\(rows) rows")
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(home, cursorOnYes: true), rows: rows), folder: home),
+                           .answer(moves: 0), "\(rows) rows")
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(dialog(folder), rows: rows), folder: folder),
+                           .answer(moves: 0), "\(rows) rows")
+        }
+        // The empty rows change nothing else: another folder's dialog, a session that has
+        // started, and a screen with no dialog are all left alone.
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(folder), rows: 78), folder: home), .wait)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(home) + "\n────\n❯\n────\n  ? for shortcuts", rows: 78), folder: home), .stop)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen("Last login: Sun Dec  6 14:08:05 on ttys000\nsomeone@mac ~ % ", rows: 78), folder: home), .wait)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen("", rows: 78), folder: home), .wait)
+    }
+
+    func testADismissedDialogAboveAShellPromptIsLeftAlone() {
+        // Answered with No or Esc by hand: the last frame stays, and keys would go to the shell.
+        let home = NSHomeDirectory()
+        let folder = "/Users/someone/repos/project"
+        for prompt in ["someone@mac ~ % ", "➜  ~ ", "$ ", "someone@mac ~ % ls"] {
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(home) + prompt, rows: 78), folder: home), .wait, prompt)
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(home, cursorOnYes: true) + prompt, rows: 78), folder: home), .wait, prompt)
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(dialog(folder) + "\n" + prompt, rows: 78), folder: folder), .wait, prompt)
+        }
+        // The hint wrapped onto two lines in a narrow tab is still the dialog's own.
+        let wrapped = currentDialog(home).replacingOccurrences(of: "Enter to confirm · Esc to cancel", with: "Enter to confirm · Esc to\n cancel")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(wrapped, rows: 78), folder: home), .answer(moves: 1))
+    }
+
+    func testANarrowTabsLongerDialogIsAnswered() {
+        // At forty columns the same dialog wraps onto about thirty lines.
+        let home = NSHomeDirectory()
+        let narrow = """
+        Last login: Sun Dec  6 14:08:05 on ttys000
+        someone@mac ~ % source ~/.agentdeck/run/
+        x.sh
+
+        ────────────────────────────────────────
+         Accessing workspace:
+
+         \(home)
+
+         Quick safety check: Is this a project
+         you created or one you trust? (Like
+         your own code, a well-known open
+         source project, or work from your
+         team). If not, take a moment to
+         review what's in this folder first.
+
+         Claude Code'll be able to read, edit,
+         and execute files here. This is your
+         home folder, so Yes lasts for this
+         session only.
+
+         Security guide
+
+         ❯ No, exit
+           Yes, I trust this folder
+
+         Enter to confirm · Esc to cancel
+        """
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(narrow, rows: 78), folder: home), .answer(moves: 1))
+    }
+
     func testReturnIsSentOnlyOnceTheCursorIsOnYes() {
         let down = "tell s to write text ((character id 27) & \"[B\") newline NO"
         let up = "tell s to write text ((character id 27) & \"[A\") newline NO"

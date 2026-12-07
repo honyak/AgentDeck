@@ -276,9 +276,10 @@ enum TerminalControl {
                                 with timeout of 2 seconds
                                     set screen to contents of current session of current tab of candidate
                                 end timeout
+                                -- iTerm reports every row, the empty ones as a space.
                                 set filled to 0
                                 repeat with p in paragraphs of screen
-                                    if (length of p) > 0 then set filled to filled + 1
+                                    if not (my isBlank(p as text)) then set filled to filled + 1
                                 end repeat
                                 if filled > 0 then exit repeat
                                 delay 0.1
@@ -303,6 +304,13 @@ enum TerminalControl {
                 tell s to write text \(quote(line))
                 return opened
             end tell
+
+            on isBlank(p)
+                repeat with c in (characters of p)
+                    if (id of c) is not in {0, 9, 32, 160} then return false
+                end repeat
+                return true
+            end isBlank
             """)
     }
 
@@ -421,24 +429,33 @@ enum TerminalControl {
         return Array(repeating: arrow, count: abs(moves)).joined(separator: "\ndelay 0.15\n")
     }
 
-    /// Decides from the screen text alone. Only the foot of the screen counts, and only
+    /// Decides from the screen text alone. Only the end of what is printed counts, and only
     /// with the dialog's own shape: a "Yes, I trust this folder" option and a "No, ..." option
     /// on adjacent lines among the last few, one of them under the menu cursor, and the
-    /// launched folder alone on a line above them. Claude Code has shown the options numbered
+    /// launched folder alone on a line above them. The dialog is drawn where the shell's
+    /// cursor was, which in a new tab is the top of the screen, and iTerm reports the empty
+    /// rows under it too, so those are dropped first. Claude Code has shown the options numbered
     /// with Yes first, and unnumbered with No first and selected, so the answer moves the
     /// cursor from wherever it is. Once anything of Claude Code's own input box or footer
     /// shows, the dialog is over and nothing printed later can count. When unsure, it does
     /// not answer.
     static func trustPromptCheck(screen: String, folder: String) -> TrustPromptCheck {
-        let foot = Array(screen.components(separatedBy: .newlines).suffix(25)).map(stripFrame)
+        var printed = screen.components(separatedBy: .newlines).map(stripFrame)
+        while printed.last?.isEmpty == true { printed.removeLast() }
+        // The dialog is under twenty lines at eighty columns; forty leaves room for a narrow tab.
+        let foot = Array(printed.suffix(40))
         if foot.contains(where: isSessionChrome) { return .stop }
         guard let yes = foot.lastIndex(where: { optionText($0).hasPrefix("Yes, I trust this folder") }),
               let no = [yes - 1, yes + 1].first(where: { foot.indices.contains($0) && optionText(foot[$0]).hasPrefix("No, ") })
         else { return .wait }
-        // The real dialog sits at the foot: after the options come at most a hint line and a border.
+        // The real dialog is the last thing printed: after the options come at most a hint line and a border.
         let lastLines = foot.indices.filter { !foot[$0].isEmpty }.suffix(4)
         guard lastLines.contains(yes), lastLines.contains(no),
               let cursor = [yes, no].first(where: { hasMenuCursor(foot[$0]) }) else { return .wait }
+        // A dialog that was dismissed stays on screen with the shell's prompt under it, and
+        // keys sent then would go to the shell. Only the dialog's own hint and border may follow.
+        let after = foot[(max(yes, no) + 1)...].filter { !isBorder($0) }.joined().filter { !$0.isWhitespace }
+        guard after.isEmpty || after == "Entertoconfirm·Esctocancel" else { return .wait }
         // A long path wraps onto several lines; a blank line ends it.
         var paragraphs: [String] = []
         var current = ""
@@ -482,9 +499,14 @@ enum TerminalControl {
         return ["❯", ">", "›"].contains(line) || line.hasPrefix("> Try \"") || line.hasPrefix("❯ Try \"")
     }
 
+    /// An empty line, or one drawn only with box characters.
+    private static func isBorder(_ line: String) -> Bool {
+        line.unicodeScalars.allSatisfy { (0x2500...0x257F).contains($0.value) }
+    }
+
     /// A screen line without the dialog's border and surrounding spaces.
     private static func stripFrame(_ line: String) -> String {
-        line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "│┃|")))
+        line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "│┃|\u{0}")))
     }
 
     /// A menu line without its cursor and number: "Yes, ..." from "❯ 1. Yes, ..." or "  Yes, ...".

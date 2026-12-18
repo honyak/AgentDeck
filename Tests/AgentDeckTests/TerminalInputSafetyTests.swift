@@ -281,6 +281,21 @@ final class TerminalInputSafetyTests: XCTestCase {
         }
     }
 
+    func testADismissedLowercaseHintDialogIsNeitherAnsweredNorReported() {
+        // What Claude Code 2.1.352 leaves behind after Esc.
+        let folder = "/Users/someone/repos/project"
+        let left = """
+
+        Claude Code didn't start because this folder isn't trusted.
+        Run claude again and choose Yes, or run it in another folder.
+        someone@mac ~ %
+        """
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(lowercaseHintDialog(folder) + left, rows: 50), folder: folder), .wait)
+        // The same with the cursor no longer drawn.
+        let noCursor = lowercaseHintDialog(folder).replacingOccurrences(of: "❯ No, exit", with: "  No, exit")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(noCursor + "\nsomeone@mac ~ % ", rows: 50), folder: folder), .wait)
+    }
+
     func testAnUnknownHintIsNotAnsweredButIsNoticed() {
         let folder = "/Users/someone/repos/project"
         let reworded = lowercaseHintDialog(folder).replacingOccurrences(of: "enter to confirm · esc to cancel", with: "return to choose")

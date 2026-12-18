@@ -455,14 +455,16 @@ enum TerminalControl {
         // The real dialog is the last thing printed: after the options come at most a hint line and a border.
         let lastLines = foot.indices.filter { !foot[$0].isEmpty }.suffix(4)
         guard lastLines.contains(yes), lastLines.contains(no) else { return .wait }
-        guard let cursor = [yes, no].first(where: { hasMenuCursor(foot[$0]) }) else { return .unsure }
         // A dialog that was dismissed stays on screen with the shell's prompt under it, and
         // keys sent then would go to the shell. Only the dialog's own hint and border may follow.
         // Claude Code has capitalised the hint and, as of 2.1.352, prints it in lower case.
         let hint = "entertoconfirm·esctocancel"
         let after = foot[(max(yes, no) + 1)...].filter { !isBorder($0) }.joined().filter { !$0.isWhitespace }.lowercased()
         // The known hint with more under it is a dismissed dialog, which nobody is waiting on.
+        // A later Claude Code that prints a line of its own under the hint looks the same from
+        // here, so that would go unanswered and unreported.
         if after.hasPrefix(hint), after != hint { return .wait }
+        guard let cursor = [yes, no].first(where: { hasMenuCursor(foot[$0]) }) else { return .unsure }
         guard after.isEmpty || after == hint else { return .unsure }
         // A long path wraps onto several lines; a blank line ends it.
         var paragraphs: [String] = []

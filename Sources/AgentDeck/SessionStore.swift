@@ -399,7 +399,9 @@ final class SessionStore {
             case .report:
                 self.errorMessage = Self.trustPromptNotAnswered
             case .lookAgain(let unsure):
-                self.answerTrust(tty: tty, folder: folder, attemptsLeft: attemptsLeft - 1, unsureLooks: unsure)
+                // A dialog that shows up late still gets its five looks.
+                let left = unsure > 0 ? max(attemptsLeft - 1, 5 - unsure) : attemptsLeft - 1
+                self.answerTrust(tty: tty, folder: folder, attemptsLeft: left, unsureLooks: unsure)
             }
         }
     }

@@ -384,6 +384,7 @@ enum TerminalControl {
     enum TrustPromptCheck: Equatable {
         case answer(moves: Int) // the dialog for this folder is up; arrow presses from the cursor to Yes (down is positive)
         case wait               // nothing yet, or the cursor was just moved; look again shortly
+        case unsure             // the options are up but the rest is not the dialog as known; look again, never answer
         case stop               // answered, the session's own prompt is up, or the tab is gone
     }
 
@@ -418,7 +419,10 @@ enum TerminalControl {
     #if DEBUG
     static func answerTrustPrompt(tty: String) throws -> Bool {
         guard let folder = launchedFolders[tty] else { return true }
-        return try checkTrustPrompt(tty: tty, folder: folder) != .wait
+        switch try checkTrustPrompt(tty: tty, folder: folder) {
+        case .wait, .unsure: return false
+        case .answer, .stop: return true
+        }
     }
     #endif
 
@@ -437,8 +441,8 @@ enum TerminalControl {
     /// rows under it too, so those are dropped first. Claude Code has shown the options numbered
     /// with Yes first, and unnumbered with No first and selected, so the answer moves the
     /// cursor from wherever it is. Once anything of Claude Code's own input box or footer
-    /// shows, the dialog is over and nothing printed later can count. When unsure, it does
-    /// not answer.
+    /// shows, the dialog is over and nothing printed later can count. When the options are
+    /// the last thing printed but anything else differs, it is `unsure` and does not answer.
     static func trustPromptCheck(screen: String, folder: String) -> TrustPromptCheck {
         var printed = screen.components(separatedBy: .newlines).map(stripFrame)
         while printed.last?.isEmpty == true { printed.removeLast() }
@@ -450,12 +454,16 @@ enum TerminalControl {
         else { return .wait }
         // The real dialog is the last thing printed: after the options come at most a hint line and a border.
         let lastLines = foot.indices.filter { !foot[$0].isEmpty }.suffix(4)
-        guard lastLines.contains(yes), lastLines.contains(no),
-              let cursor = [yes, no].first(where: { hasMenuCursor(foot[$0]) }) else { return .wait }
+        guard lastLines.contains(yes), lastLines.contains(no) else { return .wait }
+        guard let cursor = [yes, no].first(where: { hasMenuCursor(foot[$0]) }) else { return .unsure }
         // A dialog that was dismissed stays on screen with the shell's prompt under it, and
         // keys sent then would go to the shell. Only the dialog's own hint and border may follow.
-        let after = foot[(max(yes, no) + 1)...].filter { !isBorder($0) }.joined().filter { !$0.isWhitespace }
-        guard after.isEmpty || after == "Entertoconfirm·Esctocancel" else { return .wait }
+        // Claude Code has capitalised the hint and, as of 2.1.352, prints it in lower case.
+        let hint = "entertoconfirm·esctocancel"
+        let after = foot[(max(yes, no) + 1)...].filter { !isBorder($0) }.joined().filter { !$0.isWhitespace }.lowercased()
+        // The known hint with more under it is a dismissed dialog, which nobody is waiting on.
+        if after.hasPrefix(hint), after != hint { return .wait }
+        guard after.isEmpty || after == hint else { return .unsure }
         // A long path wraps onto several lines; a blank line ends it.
         var paragraphs: [String] = []
         var current = ""
@@ -469,7 +477,7 @@ enum TerminalControl {
         }
         if !current.isEmpty { paragraphs.append(current) }
         let names = folderNames(folder)
-        return paragraphs.contains(where: names.contains) ? .answer(moves: yes - cursor) : .wait
+        return paragraphs.contains(where: names.contains) ? .answer(moves: yes - cursor) : .unsure
     }
 
     /// The ways Claude Code may print a folder: as given, resolved, or under `~`.

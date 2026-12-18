@@ -387,12 +387,40 @@ final class SessionStore {
     /// the user, who chose that folder. Stops once answered, once the session's own prompt is
     /// up or its tab is gone, or after about thirty seconds, which covers iTerm and the shell
     /// starting cold. An AppleScript error (iTerm busy launching) is only a reason to look again.
-    private func answerTrust(tty: String, folder: String, attemptsLeft: Int = 30) {
+    /// A dialog that stays up without matching the one this app knows is reported, so the tab
+    /// is not left waiting unnoticed.
+    private func answerTrust(tty: String, folder: String, attemptsLeft: Int = 30, unsureLooks: Int = 0) {
         guard attemptsLeft > 0, tty.hasPrefix("/dev/") else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             let check = (try? TerminalControl.checkTrustPrompt(tty: tty, folder: folder)) ?? .wait
-            guard check == .wait else { return }
-            self.answerTrust(tty: tty, folder: folder, attemptsLeft: attemptsLeft - 1)
+            switch Self.trustWatchStep(check, unsureLooks: unsureLooks) {
+            case .finish:
+                return
+            case .report:
+                self.errorMessage = Self.trustPromptNotAnswered
+            case .lookAgain(let unsure):
+                self.answerTrust(tty: tty, folder: folder, attemptsLeft: attemptsLeft - 1, unsureLooks: unsure)
+            }
+        }
+    }
+
+    enum TrustWatchStep: Equatable {
+        case finish
+        case report
+        case lookAgain(unsureLooks: Int)
+    }
+
+    /// Names no folder, so it reads the same in Privacy Mode.
+    static let trustPromptNotAnswered = "Claude Code is asking whether to trust the folder, and the prompt does not match the one AgentDeck knows, so it was not answered. Answer it in its terminal tab."
+
+    /// What the watcher does after one look. A dialog still being drawn can look wrong for a
+    /// moment, so only five looks in a row that find the options but not the known dialog
+    /// are reported.
+    static func trustWatchStep(_ check: TerminalControl.TrustPromptCheck, unsureLooks: Int) -> TrustWatchStep {
+        switch check {
+        case .answer, .stop: return .finish
+        case .wait: return .lookAgain(unsureLooks: 0)
+        case .unsure: return unsureLooks + 1 >= 5 ? .report : .lookAgain(unsureLooks: unsureLooks + 1)
         }
     }
 

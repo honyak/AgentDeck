@@ -2,6 +2,11 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.18.4
+
+- The "trust this folder" prompt is answered again. Claude Code 2.1.352 prints the dialog's "enter to confirm · esc to cancel" line in lower case, and the exact match on the capitalised line left every new tab waiting.
+- If the prompt stays up in a form that is not recognised, a notice in the window says it needs answering by hand, so the tab is not left waiting unseen.
+
 ## 0.18.3
 
 - The "trust this folder" prompt is found wherever it is drawn. In a new tab it sits at the top with the rest of the screen empty, and only the bottom rows were being read, so it went unanswered in most new tabs and resumes.

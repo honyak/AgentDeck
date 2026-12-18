@@ -188,10 +188,10 @@ final class TerminalInputSafetyTests: XCTestCase {
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog(home), folder: home), .answer(moves: 1))
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog("~"), folder: home), .answer(moves: 1))
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog(home, cursorOnYes: true), folder: home), .answer(moves: 0))
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog("/Users/someone/elsewhere"), folder: home), .wait)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: currentDialog("/Users/someone/elsewhere"), folder: home), .unsure)
         // Without a cursor on either option it is not certain which one Return would pick.
         let noCursor = currentDialog(home).replacingOccurrences(of: "❯ No, exit", with: "  No, exit")
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: noCursor, folder: home), .wait)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: noCursor, folder: home), .unsure)
         // The options must be next to each other.
         let apart = currentDialog(home).replacingOccurrences(of: "❯ No, exit\n", with: "❯ No, exit\n\n")
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: apart, folder: home), .wait)
@@ -219,7 +219,7 @@ final class TerminalInputSafetyTests: XCTestCase {
         }
         // The empty rows change nothing else: another folder's dialog, a session that has
         // started, and a screen with no dialog are all left alone.
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(folder), rows: 78), folder: home), .wait)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(folder), rows: 78), folder: home), .unsure)
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(currentDialog(home) + "\n────\n❯\n────\n  ? for shortcuts", rows: 78), folder: home), .stop)
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen("Last login: Sun Dec  6 14:08:05 on ttys000\nsomeone@mac ~ % ", rows: 78), folder: home), .wait)
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen("", rows: 78), folder: home), .wait)
@@ -237,6 +237,84 @@ final class TerminalInputSafetyTests: XCTestCase {
         // The hint wrapped onto two lines in a narrow tab is still the dialog's own.
         let wrapped = currentDialog(home).replacingOccurrences(of: "Enter to confirm · Esc to cancel", with: "Enter to confirm · Esc to\n cancel")
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(wrapped, rows: 78), folder: home), .answer(moves: 1))
+    }
+
+    /// Claude Code 2.1.352: the hint in lower case and one more line above the options.
+    private func lowercaseHintDialog(_ folder: String, cursorOnYes: Bool = false) -> String {
+        """
+        Last login: Fri Dec 18 09:12:44 on ttys003
+        ➜  ~ source ~/.agentdeck/run/x.sh
+
+        ────────────────────────────────────────────────────────────
+         Accessing workspace:
+
+         \(folder)
+
+         Quick safety check: Is this a project you created or one you trust? (Like your own
+         code, a well-known open source project, or work from your team). If not, take a
+         moment to review what's in this folder first.
+
+         Claude Code'll be able to read, edit, and execute files here.
+
+         Files here can run code and change settings without asking. Security guide
+
+         \(cursorOnYes ? "  No, exit" : "❯ No, exit")
+         \(cursorOnYes ? "❯ Yes, I trust this folder" : "  Yes, I trust this folder")
+
+         enter to confirm · esc to cancel
+        """
+    }
+
+    func testTheLowercaseHintDialogIsAnswered() {
+        let home = NSHomeDirectory()
+        let folder = "/Users/someone/repos/project"
+        for rows in [24, 50, 78] {
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(lowercaseHintDialog(folder), rows: rows), folder: folder),
+                           .answer(moves: 1), "\(rows) rows")
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(lowercaseHintDialog(home, cursorOnYes: true), rows: rows), folder: home),
+                           .answer(moves: 0), "\(rows) rows")
+        }
+        // Dismissed by hand, with the shell's prompt back under it: nobody is waiting.
+        for prompt in ["someone@mac ~ % ", "➜  ~ ", "$ "] {
+            XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(lowercaseHintDialog(folder) + "\n" + prompt, rows: 78), folder: folder),
+                           .wait, prompt)
+        }
+    }
+
+    func testADismissedLowercaseHintDialogIsNeitherAnsweredNorReported() {
+        // What Claude Code 2.1.352 leaves behind after Esc.
+        let folder = "/Users/someone/repos/project"
+        let left = """
+
+        Claude Code didn't start because this folder isn't trusted.
+        Run claude again and choose Yes, or run it in another folder.
+        someone@mac ~ %
+        """
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(lowercaseHintDialog(folder) + left, rows: 50), folder: folder), .wait)
+        // The same with the cursor no longer drawn.
+        let noCursor = lowercaseHintDialog(folder).replacingOccurrences(of: "❯ No, exit", with: "  No, exit")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(noCursor + "\nsomeone@mac ~ % ", rows: 50), folder: folder), .wait)
+    }
+
+    func testAnUnknownHintIsNotAnsweredButIsNoticed() {
+        let folder = "/Users/someone/repos/project"
+        let reworded = lowercaseHintDialog(folder).replacingOccurrences(of: "enter to confirm · esc to cancel", with: "return to choose")
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: iTermScreen(reworded, rows: 78), folder: folder), .unsure)
+    }
+
+    func testAnUnrecognisedDialogIsReportedAfterFiveLooksInARow() {
+        var step = SessionStore.trustWatchStep(.unsure, unsureLooks: 0)
+        for looks in 1...4 {
+            XCTAssertEqual(step, .lookAgain(unsureLooks: looks))
+            step = SessionStore.trustWatchStep(.unsure, unsureLooks: looks)
+        }
+        XCTAssertEqual(step, .report)
+        // A look that finds nothing, such as a frame half drawn, starts the count again.
+        XCTAssertEqual(SessionStore.trustWatchStep(.wait, unsureLooks: 4), .lookAgain(unsureLooks: 0))
+        XCTAssertEqual(SessionStore.trustWatchStep(.stop, unsureLooks: 4), .finish)
+        XCTAssertEqual(SessionStore.trustWatchStep(.answer(moves: 0), unsureLooks: 4), .finish)
+        // The notice is shown in Privacy Mode too, so it names no folder.
+        XCTAssertFalse(SessionStore.trustPromptNotAnswered.contains("/"))
     }
 
     func testANarrowTabsLongerDialogIsAnswered() {
@@ -328,7 +406,7 @@ final class TerminalInputSafetyTests: XCTestCase {
           No, exit
           Yes, I trust this folder
         """
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: reply, folder: folder), .wait)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: reply, folder: folder), .unsure)
         // The same reply drawn with a cursor, inside a live session: its input box stops the check.
         let withCursor = reply.replacingOccurrences(of: "  No, exit", with: "❯ No, exit")
         XCTAssertEqual(TerminalControl.trustPromptCheck(screen: withCursor + "\n────\n❯\n────\n  ? for shortcuts", folder: folder), .stop)
@@ -345,9 +423,9 @@ final class TerminalInputSafetyTests: XCTestCase {
 
     func testTrustDialogForAnotherFolderIsNotAnswered() {
         let screen = dialog("/Users/someone/repos/other")
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: screen, folder: "/Users/someone/repos/project"), .wait)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: screen, folder: "/Users/someone/repos/project"), .unsure)
         // A parent folder is not the folder in the dialog either.
-        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: screen, folder: "/Users/someone/repos"), .wait)
+        XCTAssertEqual(TerminalControl.trustPromptCheck(screen: screen, folder: "/Users/someone/repos"), .unsure)
     }
 
     func testATranscriptThatQuotesThePhrasesIsNotAnswered() {

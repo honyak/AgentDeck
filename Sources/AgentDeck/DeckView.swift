@@ -443,6 +443,8 @@ enum DeckFont {
     static let label = Font.system(size: 11, weight: .semibold, design: .monospaced)
     static let title = Font.system(size: 15, weight: .heavy, design: .monospaced)
     static let body = Font.system(size: 13.5)
+    /// `body` for AppKit text.
+    static let bodyNS = NSFont.systemFont(ofSize: 13.5)
 }
 
 /// Talking to one crew member: the recent conversation at a readable size, a message
@@ -453,14 +455,9 @@ struct DeckChat: View {
     let pal: DeckPalette
     let close: () -> Void
     let cycle: (Int) -> Void
-    @FocusState private var typing: Bool
     @State private var atEnd = true
     @State private var contentLength: CGFloat = 0
     @State private var settling = false
-
-    private var draft: Binding<String> {
-        Binding(get: { store.drafts[session.id] ?? "" }, set: { store.drafts[session.id] = $0 })
-    }
 
     private var summary: String {
         var parts = [session.provider.title, session.state.label, Format.modelName(session.info.model)]
@@ -492,32 +489,7 @@ struct DeckChat: View {
             }
 
             if session.isLiveTerminal {
-                HStack(alignment: .bottom, spacing: 6) {
-                    Text("▶").font(DeckFont.body).foregroundStyle(pal[1]).padding(.bottom, 1)
-                    Group {
-                        // Privacy Mode hides what is being typed, and any file paths dropped in.
-                        if store.privacyMode {
-                            SecureField("Message \(session.plainTitle)…", text: draft)
-                        } else {
-                            TextField("Message \(session.plainTitle)…  ⏎ send · ⌥⏎ new line", text: draft, axis: .vertical)
-                                .lineLimit(1...6)
-                        }
-                    }
-                        .textFieldStyle(.plain)
-                        .font(DeckFont.body)
-                        .focused($typing)
-                        .onSubmit(send)
-                        .onKeyPress(.escape) { close(); return .handled }
-                        .onKeyPress(keys: [.tab]) { press in
-                            cycle(press.modifiers.contains(.shift) ? -1 : 1)
-                            return .handled
-                        }
-                        .help("Return sends. Option-Return starts a new line. Hold Space to talk. Tab moves to the next crew member. Esc closes.")
-                        .dictation(key: "deck-\(session.id)", text: draft, tint: pal[1])
-                    DeckCommand("SEND", pal: pal, action: send)
-                }
-                .padding(.horizontal, 8).padding(.vertical, 6)
-                .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 1.5))
+                DeckComposer(session: session, pal: pal, close: close, cycle: cycle)
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -565,13 +537,6 @@ struct DeckChat: View {
         }
         .font(DeckFont.label)
         .modifier(DeckFrame(pal: pal))
-        .onAppear(perform: focus)
-        .onChange(of: session.id) { focus() }
-    }
-
-    /// Puts the cursor in the message box, so clicking a crew member is enough to start typing.
-    private func focus() {
-        DispatchQueue.main.async { typing = session.isLiveTerminal }
     }
 
     private var conversation: some View {
@@ -691,6 +656,62 @@ struct DeckChat: View {
         .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 1.5))
     }
 
+}
+
+/// The chat panel's message box. A view of its own, so that typing redraws the box and not
+/// the conversation above it.
+struct DeckComposer: View {
+    @Environment(SessionStore.self) private var store
+    let session: AgentSession
+    let pal: DeckPalette
+    let close: () -> Void
+    let cycle: (Int) -> Void
+    @FocusState private var typing: Bool
+
+    private var draft: Binding<String> {
+        Binding(get: { store.drafts[session.id] ?? "" }, set: { store.drafts[session.id] = $0 })
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            Text("▶").font(DeckFont.body).foregroundStyle(pal[1]).padding(.bottom, 1)
+            Group {
+                // Privacy Mode hides what is being typed, and any file paths dropped in.
+                if store.privacyMode {
+                    SecureField("Message \(session.plainTitle)…", text: draft)
+                        .textFieldStyle(.plain)
+                        .font(DeckFont.body)
+                        .focused($typing)
+                        .onSubmit(send)
+                        .onKeyPress(.escape) { close(); return .handled }
+                        .onKeyPress(keys: [.tab]) { press in
+                            cycle(press.modifiers.contains(.shift) ? -1 : 1)
+                            return .handled
+                        }
+                } else {
+                    // Clicking a crew member is enough to start typing: the box takes the cursor
+                    // when the panel opens and when it moves to someone else.
+                    MessageEditor(text: draft, placeholder: "Message \(session.plainTitle)…  ⏎ send · ⌥⏎ new line",
+                                  font: DeckFont.bodyNS, color: NSColor(pal[0]), maxLines: 8, focus: session.id,
+                                  onSubmit: send, onEscape: close, onTab: { cycle($0 ? -1 : 1) })
+                }
+            }
+                .help("Return sends. Option-Return starts a new line. Hold Space to talk. Tab moves to the next crew member. Esc closes.")
+                .dictation(key: "deck-\(session.id)", text: draft, tint: pal[1])
+            DeckCommand("SEND", pal: pal, action: send)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .overlay(Rectangle().strokeBorder(pal[0], lineWidth: 1.5))
+        .onAppear(perform: focus)
+        .onChange(of: session.id) { focus() }
+        .onChange(of: store.privacyMode) { focus() }
+    }
+
+    /// The masked field takes the cursor the same way the message box does.
+    private func focus() {
+        DispatchQueue.main.async { typing = store.privacyMode }
+    }
+
     private func send() {
         let text = store.drafts[session.id] ?? ""
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -765,7 +786,6 @@ struct DeckBridge: View {
     var scrolls = true
     @State private var order = ""
     @State private var listOpen = false
-    @FocusState private var typing: Bool
     @AppStorage("deckPalette") private var paletteId = "classic"
     @AppStorage("deckWeather") private var weather = true
     @AppStorage("deckActivityLine") private var activityLine = true
@@ -808,16 +828,16 @@ struct DeckBridge: View {
                     // Typed orders are messages: hidden as they are typed in Privacy Mode.
                     if store.privacyMode {
                         SecureField("Order for \(idle.count) idle Claude agents…", text: $order)
+                            .textFieldStyle(.plain)
+                            .font(DeckFont.body)
+                            .onSubmit(send)
+                            .onKeyPress(.escape) { close(); return .handled }
                     } else {
-                        TextField("Order for \(idle.count) idle Claude agents…", text: $order, axis: .vertical)
-                            .lineLimit(1...4)
+                        MessageEditor(text: $order, placeholder: "Order for \(idle.count) idle Claude agents…",
+                                      font: DeckFont.bodyNS, color: NSColor(pal[0]), maxLines: 6,
+                                      onSubmit: send, onEscape: close)
                     }
                 }
-                .textFieldStyle(.plain)
-                .font(DeckFont.body)
-                .focused($typing)
-                .onSubmit(send)
-                .onKeyPress(.escape) { close(); return .handled }
                 .dictation(key: "all-hands", text: $order, tint: pal[1])
                 DeckCommand("SEND TO \(idle.count)", pal: pal, action: send)
                 }

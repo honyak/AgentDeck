@@ -29,9 +29,16 @@ struct LaunchSheet: View {
     @State private var trustFolder = UserDefaults.standard.object(forKey: "launchTrustFolder") as? Bool ?? false
     @State private var projects: [String] = []
     @State private var dropError: String?
+    @State private var taskListHeight: CGFloat = 32
     @State private var localModel = ""
     /// Read live: the list arrives a moment after the sheet opens.
     private var localModels: [String] { store.lmStudioModels }
+
+    /// `firstTask` and `directory` set the first task and the folder, for `--render-launch`.
+    init(firstTask: String = "", directory: String? = nil) {
+        _tasks = State(initialValue: [firstTask])
+        if let directory { _directory = State(initialValue: directory) }
+    }
 
     private var filledTasks: [String] {
         tasks.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -97,9 +104,11 @@ struct LaunchSheet: View {
                     VStack(spacing: 6) {
                         ForEach(tasks.indices, id: \.self) { i in
                             HStack(alignment: .top, spacing: 6) {
-                                TextField("What should this agent do? Drop files or images here.", text: $tasks[i], axis: .vertical)
-                                    .textFieldStyle(.plain)
-                                    .lineLimit(1...5)
+                                MessageEditor(text: Binding(
+                                    get: { i < tasks.count ? tasks[i] : "" },
+                                    set: { if i < tasks.count { tasks[i] = $0 } }),
+                                              placeholder: "What should this agent do? Drop files or images here.",
+                                              maxLines: 14, onSubmit: launchFromKeyboard)
                                     .dictation(key: "launch-\(i)", text: Binding(
                                         get: { i < tasks.count ? tasks[i] : "" },
                                         set: { if i < tasks.count { tasks[i] = $0 } }))
@@ -127,9 +136,13 @@ struct LaunchSheet: View {
                             }
                         }
                     }
+                    .background(GeometryReader { list in
+                        Color.clear.preference(key: TaskListHeight.self, value: list.size.height)
+                    })
                 }
-                .frame(minHeight: 36, maxHeight: 170)
-                .fixedSize(horizontal: false, vertical: tasks.count < 4)
+                .onPreferenceChange(TaskListHeight.self) { taskListHeight = $0 }
+                // As tall as the tasks, until the list would crowd the rest of the sheet off screen.
+                .frame(height: min(max(taskListHeight, 32), 330))
                 if let dropError {
                     Label(dropError, systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.orange)
@@ -158,7 +171,7 @@ struct LaunchSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 640)
+        .frame(width: 720)
         .task {
             var seen = Set<String>()
             projects = (store.sessions.map(\.cwd) + EnvironmentInspector.knownProjects()).filter { seen.insert($0).inserted }
@@ -274,6 +287,10 @@ struct LaunchSheet: View {
         if panel.runModal() == .OK, let url = panel.url { directory = url.path }
     }
 
+    private func launchFromKeyboard() {
+        if directoryExists { launch() }
+    }
+
     private func launch() {
         VoiceInput.shared.stop()
         UserDefaults.standard.set(directory, forKey: "lastLaunchDirectory")
@@ -296,4 +313,10 @@ struct LaunchSheet: View {
         }
         dismiss()
     }
+}
+
+/// How tall the list of tasks is, so the sheet can grow with a long task.
+private struct TaskListHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

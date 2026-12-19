@@ -56,7 +56,8 @@ final class VoiceInput {
     /// The listening field's text editor, to put the cursor after each word and find it on
     /// screen; and its own cursor colour, hidden while the sound bar stands in for it.
     @ObservationIgnored private weak var editor: NSTextView?
-    @ObservationIgnored private weak var editorField: NSTextField?
+    /// The view the sound bar is placed in: the text field, or a message box's scroll view.
+    @ObservationIgnored private weak var editorHost: NSView?
     @ObservationIgnored private var editorCursorColor: NSColor?
     /// Bumped on every start and stop, so a late result or permission answer from an old run
     /// is dropped.
@@ -95,7 +96,7 @@ final class VoiceInput {
         run = Run(id: id, key: key, field: field, base: before, after: after, written: text)
         activeKey = key
         self.editor = editor
-        editorField = editor?.delegate as? NSTextField
+        editorHost = (editor?.delegate as? NSTextField) ?? editor?.enclosingScrollView
         if let editor {
             editorCursorColor = editor.insertionPointColor
             editor.insertionPointColor = .clear
@@ -124,18 +125,35 @@ final class VoiceInput {
             guard id == generation, activeKey != nil else { return }
             // Focus moved to another field: AppKit shares one editor per window, so it is not
             // ours to hide any more. Words still go into the listening field.
-            guard let editor, let field = editorField, field.currentEditor() === editor,
+            // A message box may not have been handed the new text yet; it is the same text
+            // either way, so show it now and the cursor can go after the words.
+            if let box = editor as? MessageTextView, let host = editorHost as? MessageScrollView,
+               Self.isEditing(box, in: host), box.string != expected {
+                box.replaceAll(with: expected)
+                host.refit()
+            }
+            guard let editor, let host = editorHost, Self.isEditing(editor, in: host),
                   editor.string == expected, let window = editor.window else {
                 releaseEditor()
                 return
             }
             let at = min(location, (editor.string as NSString).length)
             editor.setSelectedRange(NSRange(location: at, length: 0))
+            // A long message scrolls: keep the words being heard in view.
+            editor.scrollRangeToVisible(NSRange(location: at, length: 0))
             let onScreen = editor.firstRect(forCharacterRange: NSRange(location: at, length: 0), actualRange: nil)
-            var rect = field.convert(window.convertFromScreen(onScreen), from: nil)
-            if !field.isFlipped { rect.origin.y = field.bounds.height - rect.maxY }
+            var rect = host.convert(window.convertFromScreen(onScreen), from: nil)
+            if !host.isFlipped { rect.origin.y = host.bounds.height - rect.maxY }
             caret = rect.height > 0 ? rect : nil
         }
+    }
+
+    /// Whether `editor` is still typing into `host`. A text field borrows the window's shared
+    /// editor only while it is edited; a message box has its own, and is edited while it has
+    /// the cursor.
+    private static func isEditing(_ editor: NSTextView, in host: NSView) -> Bool {
+        if let field = host as? NSTextField { return field.currentEditor() === editor }
+        return editor.enclosingScrollView === host && editor.window?.firstResponder === editor
     }
 
     /// Stops the field `key` at once, if it is listening or finishing. What was already
@@ -426,7 +444,7 @@ final class VoiceInput {
     private func releaseEditor() {
         if let editor, let editorCursorColor { editor.insertionPointColor = editorCursorColor }
         editor = nil
-        editorField = nil
+        editorHost = nil
         editorCursorColor = nil
         caret = nil
     }
@@ -697,10 +715,23 @@ struct Dictation: ViewModifier {
     private var voice: VoiceInput { .shared }
 
     func body(content: Content) -> some View {
-        HStack(alignment: .center, spacing: 6) {
+        // The microphone stays on the last line as a message grows.
+        HStack(alignment: .bottom, spacing: 6) {
             content
+                // A message box has the keyboard to itself and reports these keys here.
+                .environment(\.dictationKeys, DictationKeys(space: space, finish: { voice.finish(key) }))
                 .background(FieldLocator.Marker(locator: locator))
-                .onKeyPress(.space, phases: [.down, .repeat, .up], action: space)
+                .onKeyPress(.space, phases: [.down, .repeat, .up]) { press in
+                    let chord = !press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty
+                    let phase: DictationKeys.Phase? = switch press.phase {
+                    case .down: .down
+                    case .repeat: .repeating
+                    case .up: .up
+                    default: nil
+                    }
+                    guard let phase else { return .ignored }
+                    return space(phase, chord: chord) ? .handled : .ignored
+                }
                 .onKeyPress(.return) { voice.finish(key) ? .handled : .ignored }
                 // The sound bar stands in for the text cursor while listening.
                 .overlay(alignment: .topLeading) {
@@ -727,20 +758,19 @@ struct Dictation: ViewModifier {
     }
 
     /// A tap types a space as usual. Held until the keyboard repeats, it takes back that
-    /// space and listens until Space is let go.
-    private func space(_ press: KeyPress) -> KeyPress.Result {
+    /// space and listens until Space is let go. True when the key was taken.
+    private func space(_ phase: DictationKeys.Phase, chord: Bool) -> Bool {
         // Caps Lock and the like do not count; Command, Option, Control and Shift do.
-        let chord = !press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty
-        guard !chord || holding else { return .ignored }
-        switch press.phase {
+        guard !chord || holding else { return false }
+        switch phase {
         case .down:
             // A hold that ended without its key-up reaching here is not still going.
             if holding, !voice.isListening(key) { holding = false }
-            if holding { return .handled }
+            if holding { return true }
             let editor = locator.editor
             beforeSpace = (text, editor?.selectedRange(), editor)
-            return .ignored
-        case .repeat:
+            return false
+        case .repeating:
             if !holding {
                 holding = true
                 let restored = beforeSpace?.text ?? text
@@ -750,15 +780,13 @@ struct Dictation: ViewModifier {
                 beforeSpace = nil
                 voice.listen(key: key, field: $text, current: restored, selection: selection, editor: editor)
             }
-            return .handled
+            return true
         case .up:
             beforeSpace = nil
-            guard holding else { return .ignored }
+            guard holding else { return false }
             holding = false
             voice.finish(key)
-            return .handled
-        default:
-            return .ignored
+            return true
         }
     }
 }
@@ -769,9 +797,9 @@ extension View {
     }
 }
 
-/// Finds the AppKit text field behind a SwiftUI one: a marker view drawn behind the field
-/// knows where it is in the window, and the text field there is the one. Its editor is
-/// returned only while that field is being edited.
+/// Finds the AppKit text field or message box behind a SwiftUI one: a marker view drawn
+/// behind the field knows where it is in the window, and the text input there is the one.
+/// Its editor is returned only while that field is being edited.
 @MainActor
 final class FieldLocator {
     fileprivate weak var marker: NSView?
@@ -780,14 +808,20 @@ final class FieldLocator {
         guard let marker, let window = marker.window, let root = window.contentView else { return nil }
         let frame = marker.convert(marker.bounds, to: nil)
         let centre = CGPoint(x: frame.midX, y: frame.midY)
-        return Self.textField(in: root, at: centre)?.currentEditor() as? NSTextView
+        switch Self.textInput(in: root, at: centre) {
+        case let field as NSTextField: return field.currentEditor() as? NSTextView
+        case let box as MessageTextView: return window.firstResponder === box ? box : nil
+        default: return nil
+        }
     }
 
-    private static func textField(in view: NSView, at point: CGPoint) -> NSTextField? {
+    private static func textInput(in view: NSView, at point: CGPoint) -> NSView? {
         if let field = view as? NSTextField, field.isEditable,
            field.convert(field.bounds, to: nil).contains(point) { return field }
+        if let box = view as? MessageTextView, box.isEditable,
+           box.convert(box.visibleRect, to: nil).contains(point) { return box }
         for sub in view.subviews.reversed() where !sub.isHidden {
-            if let found = textField(in: sub, at: point) { return found }
+            if let found = textInput(in: sub, at: point) { return found }
         }
         return nil
     }

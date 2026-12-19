@@ -2,6 +2,12 @@
 
 One entry per version in `VERSION`, newest first. `scripts/check.sh` fails if the current version has no entry.
 
+## 0.18.5
+
+- Message boxes handle long text. They grow to a set number of whole lines (more than before) and then scroll, so every part of a long message or paste can be reached and edited; the New Session sheet is wider and grows with its task.
+- Typing no longer slows down as a message gets longer. In the Activity tab a keystroke in a 3,000-character draft took about 65 ms and now takes about 13 ms; in the Deck's chat, 33 ms and now 3 ms.
+- Dictation keeps the words being heard in view when the message is longer than its box.
+
 ## 0.18.4
 
 - The "trust this folder" prompt is answered again. Claude Code 2.1.352 prints the dialog's "enter to confirm · esc to cancel" line in lower case, and the exact match on the capitalised line left every new tab waiting.

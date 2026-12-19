@@ -13,7 +13,8 @@ The debug binary draws views from demo data to a PNG without opening a window:
 ```sh
 .build/debug/AgentDeck --render-overview out.png [--dark]
 .build/debug/AgentDeck --render-deck out.png --demo [--size 900x600] [--palette night] [--storm 0.7]
-.build/debug/AgentDeck --render-chat out.png [--plain] [--bridge] [--composer]
+.build/debug/AgentDeck --render-chat out.png [--plain] [--bridge] [--composer [--activity] [--draft 1500]]
+.build/debug/AgentDeck --render-launch out.png [--draft 1500] [--dark]
 .build/debug/AgentDeck --render-environment out.png --demo [--dark]
 .build/debug/AgentDeck --usage-report --store /tmp/h.json --render out.png
 ```

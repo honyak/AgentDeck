@@ -221,6 +221,18 @@ enum Main {
             func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
             let dims = (value("--size") ?? "440x900").split(separator: "x").compactMap { Double($0) }
             let pal = DeckPalette.named(value("--palette") ?? "classic")
+            // The Deck's chat panel with its message box, or with `--activity [--dark]` the Activity
+            // tab's. `--voice` shows it listening; `--draft 1500` fills it with that many characters.
+            if args.contains("--composer") {
+                MainActor.assumeIsolated {
+                    let activity = args.contains("--activity")
+                    let size = CGSize(width: dims.first ?? 440, height: dims.last ?? 900)
+                    let ok = ComposerBenchmark.render(to: args[i + 1], activity: activity, palette: pal, dark: args.contains("--dark"),
+                                                      voice: args.contains("--voice"), draft: value("--draft").flatMap { Int($0) }, size: size)
+                    print(ok ? "wrote \(args[i + 1])" : "failed to render")
+                }
+                return
+            }
             MainActor.assumeIsolated {
                 // `--lmstudio` draws the demo's LM Studio chat, and gives the bridge a running server.
                 let lmStudio = args.contains("--lmstudio")
@@ -232,33 +244,6 @@ enum Main {
                         VStack(alignment: .leading, spacing: 10) { ActivityTranscript(session: session) }
                             .padding(16).frame(maxHeight: .infinity, alignment: .top)
                             .background(Color(nsColor: .windowBackgroundColor))
-                    } else if args.contains("--composer") {
-                        // The Deck's chat panel with its message box, or with `--activity [--dark]`
-                        // the Activity tab's. `--voice` shows it listening, with the sound bar at a set height.
-                        let store = SessionStore()
-                        let s = DeckDemo.sessions[1]
-                        // A pretend terminal, so the message box is drawn; nothing is sent from a render.
-                        let live = AgentSession(pid: s.pid, sessionId: s.sessionId, cwd: s.cwd, name: s.name, status: s.status,
-                                                kind: s.kind, version: s.version, startedAt: s.startedAt,
-                                                statusUpdatedAt: s.statusUpdatedAt, tty: "/dev/ttys999", transcriptPath: nil,
-                                                info: s.info, subagents: s.subagents, usage: s.usage, provider: s.provider)
-                        let _ = {
-                            store.sessions = DeckDemo.sessions
-                            store.drafts[live.id] = "Run the tests and fix whatever fails"
-                            if args.contains("--voice") {
-                                VoiceInput.shared.showForRender(key: (args.contains("--activity") ? "activity-" : "deck-") + live.id, level: 0.7)
-                            }
-                        }()
-                        if args.contains("--activity") {
-                            // The Activity tab's message box, on the window's own background.
-                            AgentDetailView(session: live).environment(store)
-                                .background(Color(nsColor: .windowBackgroundColor))
-                                .environment(\.colorScheme, args.contains("--dark") ? .dark : .light)
-                        } else {
-                            DeckChat(session: live, pal: pal.ui, close: {}, cycle: { _ in })
-                                .modifier(DeckFrame(pal: pal.ui))
-                                .environment(store)
-                        }
                     } else if args.contains("--bridge") {
                         // The bridge panel, with the demo crew. The store is made but never started.
                         let store = SessionStore()
@@ -347,6 +332,22 @@ enum Main {
             MainActor.assumeIsolated {
                 OverviewBenchmark.run(updates: value("--updates").flatMap { Int($0) } ?? 200, idle: value("--idle").flatMap { Double($0) },
                                       size: size("1180x900"), wholeWindow: args.contains("--whole-window"))
+            }
+            return
+        }
+        // `AgentDeck --render-launch out.png [--draft 1500] [--dark]` draws the New Session sheet.
+        if let out = value("--render-launch") {
+            MainActor.assumeIsolated {
+                let ok = ComposerBenchmark.renderLaunch(to: out, dark: args.contains("--dark"), draft: value("--draft").flatMap { Int($0) })
+                print(ok ? "wrote \(out)" : "failed to render")
+            }
+            return
+        }
+        // `AgentDeck --measure-composer [--activity] [--keys 40]` times typing into a message box; see ComposerBenchmark.
+        if args.contains("--measure-composer") {
+            MainActor.assumeIsolated {
+                ComposerBenchmark.run(activity: args.contains("--activity"), keys: value("--keys").flatMap { Int($0) } ?? 40,
+                                      size: size(args.contains("--activity") ? "900x760" : "440x700"))
             }
             return
         }

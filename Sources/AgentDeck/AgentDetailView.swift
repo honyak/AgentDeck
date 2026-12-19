@@ -4,18 +4,6 @@ import AppKit
 struct AgentDetailView: View {
     @Environment(SessionStore.self) private var store
     let session: AgentSession
-    private var draft: String { store.drafts[session.id] ?? "" }
-
-    private var draftBinding: Binding<String> {
-        Binding(get: { store.drafts[session.id] ?? "" }, set: { store.drafts[session.id] = $0 })
-    }
-
-    private func chooseFiles() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = true
-        if panel.runModal() == .OK { store.attach(panel.urls.map(\.path), to: session.id) }
-    }
     @State private var tab = CommandLine.arguments.contains("--environment") ? Tab.environment
         : CommandLine.arguments.contains("--subagents") ? Tab.subagents : Tab.activity
 
@@ -101,7 +89,7 @@ struct AgentDetailView: View {
             }
             if session.isLiveTerminal {
                 Divider()
-                composer
+                ActivityComposer(session: session)
             }
         }
         .navigationTitle(session.displayTitle)
@@ -320,10 +308,31 @@ struct AgentDetailView: View {
         .padding(.vertical, 8)
     }
 
-    private var composer: some View {
+}
+
+/// The Activity tab's message box. A view of its own, so that typing redraws the box and not
+/// the whole chat.
+struct ActivityComposer: View {
+    @Environment(SessionStore.self) private var store
+    let session: AgentSession
+    private var draft: String { store.drafts[session.id] ?? "" }
+
+    private var draftBinding: Binding<String> {
+        Binding(get: { store.drafts[session.id] ?? "" }, set: { store.drafts[session.id] = $0 })
+    }
+
+    private func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        if panel.runModal() == .OK { store.attach(panel.urls.map(\.path), to: session.id) }
+    }
+
+    var body: some View {
         let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        // One box: attach, the message, the microphone and send, centred on the line.
-        return HStack(alignment: .center, spacing: 10) {
+        // One box: attach, the message, the microphone and send. The buttons stay on the last
+        // line as the message grows.
+        return HStack(alignment: .bottom, spacing: 10) {
             Button(action: chooseFiles) {
                 Image(systemName: "paperclip")
                     .font(.system(size: 14))
@@ -338,14 +347,15 @@ struct AgentDetailView: View {
                 // Privacy Mode hides what is being typed, and any file paths dropped in.
                 if store.privacyMode {
                     SecureField("Message \(session.displayTitle)…", text: draftBinding)
+                        .textFieldStyle(.plain)
+                        .onSubmit(submit)
                 } else {
-                    TextField("Message \(session.displayTitle)…", text: draftBinding, axis: .vertical)
-                        .lineLimit(1...6)
+                    MessageEditor(text: draftBinding, placeholder: "Message \(session.displayTitle)…",
+                                  maxLines: 12, onSubmit: submit)
                 }
             }
-                .textFieldStyle(.plain)
-                .onSubmit(submit)
                 .dictation(key: "activity-\(session.id)", text: draftBinding)
+                .padding(.vertical, 2)
             Button(action: submit) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 20))
